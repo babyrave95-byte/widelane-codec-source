@@ -9,7 +9,14 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     if (argc < 2) return 2;
     av_log_set_level(AV_LOG_ERROR);
     AVFormatContext* fmt = nullptr;

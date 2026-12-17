@@ -2,12 +2,9 @@
 #include "wlc2_ffmpeg.h"
 #include "player_audio.h"
 
-#include <SDL.h>
-#if defined(__APPLE__)
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#include <GL/gl.h>
+#include "gl_api.h"
+#if defined(_WIN32)
+#include <windows.h>
 #endif
 
 extern "C" {
@@ -38,6 +35,18 @@ extern "C" {
 #include <memory>
 
 namespace fs = std::filesystem;
+
+// Processortid för hela programmet. På Windows räknar std::clock verklig tid i stället.
+static double cpu_seconds() {
+#if defined(_WIN32)
+    FILETIME made, ended, kernel, user;
+    GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user);
+    auto sec = [](const FILETIME& t) { return double(uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime) * 1e-7; };
+    return sec(kernel) + sec(user);
+#else
+    return double(std::clock()) / CLOCKS_PER_SEC;
+#endif
+}
 
 struct AudioStreamItem {
     int track_number = 1;
@@ -1617,7 +1626,12 @@ static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui,
     glDisable(GL_BLEND);
 }
 
+WLC_USE_FAST_GPU
+
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1"); // skarp bild och läsbar text på skalade skärmar
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
         std::cerr << "SDL_Init error: " << SDL_GetError() << "\n";
         return 1;
@@ -1637,8 +1651,11 @@ int main(int argc, char** argv) {
         1120, 700,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
     );
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-    SDL_GL_MakeCurrent(window, gl_context);
+    SDL_GLContext gl_context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if (!gl_context || SDL_GL_MakeCurrent(window, gl_context) != 0 || !load_gl()) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "WLC Player", "OpenGL 3.2 is required. Update the graphics driver and try again.", nullptr);
+        return 1;
+    }
     SDL_GL_SetSwapInterval(1);
 
     PlayerState player;
@@ -1665,7 +1682,7 @@ int main(int argc, char** argv) {
 
     bool running = true, dirty = true, controls_were_visible = false;
     const auto check_start = std::chrono::steady_clock::now();
-    const std::clock_t check_cpu = std::clock();
+    const double check_cpu = cpu_seconds();
     while (running) {
         int win_w = 0, win_h = 0;
         SDL_GetWindowSize(window, &win_w, &win_h);
@@ -1801,7 +1818,7 @@ int main(int argc, char** argv) {
                 std::printf("presented=%llu dropped=%llu worst_sync_ms=%.1f worst_gap_ms=%.0f fps=%.2f/%.2f audio_tracks=%zu cpu=%.0f%%\n",
                             (unsigned long long)player.presented, (unsigned long long)player.dropped, player.worst_sync * 1000, player.worst_gap * 1000,
                             player.info.actual_fps, player.info.fps, player.audio_tracks.size(),
-                            100.0 * double(std::clock() - check_cpu) / CLOCKS_PER_SEC / wall);
+                            100.0 * (cpu_seconds() - check_cpu) / wall);
                 running = false;
             }
         }

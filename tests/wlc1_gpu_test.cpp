@@ -5,6 +5,7 @@
 #include <random>
 
 int main(int, char**) {
+    SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { std::printf("FAIL: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -13,6 +14,7 @@ int main(int, char**) {
     SDL_Window* window = SDL_CreateWindow("WLC1 GPU test", 0, 0, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
     if (!context) { std::printf("FAIL: %s\n", SDL_GetError()); return 1; }
+    if (!load_gl()) { std::printf("FAIL: OpenGL 3.2 functions missing\n"); return 1; }
     GLint limit = 0;
     glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &limit);
     std::printf("%s, OpenGL %s, texture buffer limit %d\n", glGetString(GL_RENDERER), glGetString(GL_VERSION), limit);

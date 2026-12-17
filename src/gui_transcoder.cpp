@@ -3,12 +3,10 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
 
-#include <SDL.h>
-#if defined(__APPLE__)
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#include <GL/gl.h>
+#include "gl_api.h"
+#if defined(_WIN32)
+#include <windows.h>
+#include <shobjidl.h>
 #endif
 
 #include <iostream>
@@ -84,18 +82,30 @@ static std::string open_native_folder_dialog() {
         pclose(pipe);
     }
 #elif defined(_WIN32)
-    const char* cmd = "powershell -NoProfile -Command \"Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Select Output Folder'; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }\"";
-    FILE* pipe = _popen(cmd, "r");
-    if (pipe) {
-        char buffer[1024];
-        if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-            result = buffer;
-            while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-                result.pop_back();
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IFileOpenDialog* dialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        DWORD options = 0;
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        dialog->SetTitle(L"Select Output Folder");
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->Show(GetActiveWindow())) && SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                const int size = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+                if (size > 1) {
+                    result.resize(size_t(size));
+                    WideCharToMultiByte(CP_UTF8, 0, path, -1, &result[0], size, nullptr, nullptr);
+                    result.pop_back(); // avslutande nolla
+                }
+                CoTaskMemFree(path);
             }
+            item->Release();
         }
-        _pclose(pipe);
+        dialog->Release();
     }
+    if (SUCCEEDED(com)) CoUninitialize();
 #endif
     return result;
 }
@@ -238,7 +248,9 @@ static void run_transcode_job(TranscodeJob& job, std::mutex& mtx, TargetCodec ta
 }
 
 int main(int, char**) {
-
+#if defined(_WIN32)
+    SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1"); // skarp bild och läsbar text på skalade skärmar
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         std::cerr << "SDL_Init error: " << SDL_GetError() << "\n";
         return 1;
@@ -259,8 +271,11 @@ int main(int, char**) {
         920, 640,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
     );
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-    SDL_GL_MakeCurrent(window, gl_context);
+    SDL_GLContext gl_context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if (!gl_context || SDL_GL_MakeCurrent(window, gl_context) != 0 || !load_gl()) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "WLC Batch Transcoder", "OpenGL 3.2 is required. Update the graphics driver and try again.", nullptr);
+        return 1;
+    }
     SDL_GL_SetSwapInterval(0);
 
     LogoTexture logo;

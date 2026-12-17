@@ -5,7 +5,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     if (argc < 4) return 2;
     char sig[8]{};
     std::ifstream(argv[1], std::ios::binary).read(sig, 8);

@@ -11,7 +11,13 @@ Ladda ner de färdiga programmen på [utilities.widelane.se/wlc](https://utiliti
 
 ## Ladda ner
 
-Kräver en Mac med Apple-processor (M1 eller senare) och macOS 15 eller senare. Inget annat behöver installeras. Windows stöds inte än.
+**Mac:** filerna som slutar på `macOS-arm64`. Kräver en Mac med Apple-processor (M1 eller senare) och macOS 15 eller senare.
+
+**Windows:** filerna som slutar på `Windows-x64`. Kräver 64-bitars Windows 10 (1903) eller senare, en processor med AVX2 (de flesta sedan cirka 2015) och en grafikdrivrutin med OpenGL 3.2. Packa upp hela mappen och starta `.exe`-filen inuti, den behöver filerna bredvid sig. Programmen är inte signerade, så Windows kan visa en blå varningsruta första gången: välj **Mer information** och sedan **Kör ändå**.
+
+Windows-versionen är byggd och testad på GitHubs Windows-maskin, men ännu inte på en PC med riktigt grafikkort och ljudkort.
+
+Inget annat behöver installeras.
 
 Programmen är inte signerade med ett Apple-utvecklarkonto, så macOS stoppar dem första gången. Försök öppna programmet, gå sedan till **Systeminställningar → Integritet och säkerhet** och välj **Öppna ändå**.
 

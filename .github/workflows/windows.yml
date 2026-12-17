@@ -1,0 +1,108 @@
+# Bygger, testar och paketerar WLC Player och WLC Batch Transcoder för Windows.
+# Startas för hand under fliken Actions, eller när grenen "windows" uppdateras.
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      PYTHONUTF8: 1
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: git
+          pacboy: clang:p cmake:p ninja:p pkgconf:p python:p ffmpeg:p sdl2-compat:p mesa:p
+      - name: Bygg
+        run: |
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win
+      - name: Testa codec och konvertering
+        run: |
+          ctest --test-dir build-win/wlc2_core_work --output-on-failure
+          build-win/wlc1-test
+          python tests/test_matrix.py build-win/wlc-transcode.exe
+          python tests/test_loop_audio.py build-win
+          python tests/test_full_range.py build-win/wlc-transcode.exe
+      - name: Testa grafikavkodningen (Mesa, OpenGL i mjukvara)
+        run: |
+          mkdir gpu && cp build-win/wlc1-gpu-test.exe gpu/ && cp "$MINGW_PREFIX"/bin/{opengl32,libgallium_wgl}.dll gpu/
+          # Mesas egna hjälpfiler (LLVM med mera) behövs bara här i testet.
+          ldd gpu/opengl32.dll gpu/libgallium_wgl.dll | grep -o '/clang64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp {} gpu/
+          ls gpu
+          GALLIUM_DRIVER=llvmpipe gpu/wlc1-gpu-test.exe
+      - name: Paketera
+        run: python scripts/package_windows.py build-win
+      - name: Testfiler
+        run: |
+          mkdir -p prov/in prov/ut
+          ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=50:d=2 -f lavfi -i sine=440:r=48000:d=2 -c:v prores_ks -profile:v 4444 -pix_fmt yuv444p10le -c:a pcm_s24le "prov/in/Åska på ön.mov"
+          for c in wlc1 wlc2 prores4444 prores422 hap hapalpha h264; do build-win/wlc-transcode.exe $c prov/ut "prov/in/Åska på ön.mov"; done
+          ls -l prov/ut
+      - name: Testa de paketerade programmen utan byggverktyg
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          Copy-Item -Recurse "build-win\paket\WLC Player" prov\spelare
+          Copy-Item -Recurse "build-win\paket\WLC Batch Transcoder" prov\transcoder
+          foreach ($d in "prov\spelare", "prov\transcoder") { Copy-Item "gpu\*.dll" $d }
+          $bad = 0
+          # Paketen får aldrig innehålla mjukvarugrafik: då skulle processorn rita i stället för grafikkortet.
+          $soft = Get-ChildItem build-win\paket -Recurse -Include opengl32.dll, libgallium*.dll, vulkan_lvp.dll
+          if ($soft) { "FAIL, mjukvarugrafik i paketet: $($soft.FullName)"; $bad++ }
+          # Paketen precis som de laddas ner. Maskinen saknar grafikkort, så rätt svar är rutan om OpenGL 3.2.
+          # Saknas en DLL avslutas programmet direkt i stället.
+          foreach ($app in "WLC Player", "WLC Batch Transcoder") {
+            $p = Start-Process "build-win\paket\$app\$app.exe" -PassThru
+            Start-Sleep 8
+            $p.Refresh()
+            if ($p.HasExited) { "FAIL, orort paket: $app avslutades, kod $($p.ExitCode)"; $bad++ }
+            else { "Orort paket startar: $app, ruta '$($p.MainWindowTitle)', grafik: $(($p.Modules | Where-Object ModuleName -eq 'opengl32.dll').FileName)"; $p.Kill() }
+          }
+          foreach ($f in Get-ChildItem prov\in, prov\ut -File) {
+            $shot = "prov\" + $f.Directory.Name + "_" + $f.Extension.Trim('.') + "_" + $f.BaseName.Split('_')[-1] + ".ppm"
+            $p = Start-Process "prov\spelare\WLC Player.exe" -ArgumentList "--check", "4", "--shot", "`"$shot`"", "`"$($f.FullName)`"" -PassThru -RedirectStandardOutput prov\log.txt -RedirectStandardError prov\fel.txt
+            if (-not $p.WaitForExit(40000)) { $p.Kill(); "HANGER $($f.Name)"; $bad++; continue }
+            "$($f.Name): $(Get-Content prov\log.txt -Raw) $(Get-Content prov\fel.txt -Raw)"
+            if (-not (Select-String -Path prov\log.txt -Pattern 'presented=[1-9]' -Quiet)) { "FAIL, kod $($p.ExitCode)"; $bad++ }
+          }
+          $p = Start-Process "prov\transcoder\WLC Batch Transcoder.exe" -PassThru
+          Start-Sleep 6
+          $p.Refresh()
+          if ($p.HasExited) { "Transcodern avslutades, kod $($p.ExitCode)"; $bad++ } else { "Transcoderns fonster: '$($p.MainWindowTitle)'"; if (-not $p.MainWindowTitle.Contains("WLC")) { $bad++ } }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\prov\transcoder.png")
+          if (-not $p.HasExited) { $p.Kill() }
+          if ($bad) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prov
+          path: |
+            prov/ut
+            prov/in
+            prov/*.ppm
+            prov/*.png
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paket
+          path: build-win/paket/*.zip
+          compression-level: 0
+          retention-days: 14

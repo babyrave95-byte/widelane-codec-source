@@ -10,6 +10,10 @@ endif()
 
 if(MSVC)
     add_compile_options(/O2 /arch:AVX2)
+elseif(WIN32)
+    # x86-64-v3 = AVX2, alla PC-processorer för den här sortens arbete sedan cirka 2015.
+    add_compile_options(-O3 -march=x86-64-v3)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES)
 else()
     # Som standard optimeras bygget för den egna datorn. WLC_PORTABLE ger program som kan köras på andra Mac-datorer.
     option(WLC_PORTABLE "Build for other computers of the same kind" OFF)
@@ -269,3 +273,14 @@ endif()
 # Test av NotchLC-läsningen. Behöver en riktig NotchLC-fil.
 add_executable(notchlc-test tests/notchlc_test.cpp)
 target_link_libraries(notchlc-test PRIVATE wlc wlc2-format PkgConfig::FFMPEG)
+
+# Windows: ikoner, och UTF-8 i filnamn så att åäö fungerar.
+if(WIN32)
+    enable_language(RC)
+    target_sources(wlc-player PRIVATE resources/windows/player.rc)
+    target_sources(wlc-gui PRIVATE resources/windows/transcoder.rc)
+    target_link_libraries(wlc-gui PRIVATE ole32 uuid shell32)
+    foreach(tool wlc-transcode player-audio-test notchlc-test)
+        target_sources(${tool} PRIVATE resources/windows/console.rc)
+    endforeach()
+endif()
