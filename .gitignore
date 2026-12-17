@@ -1,0 +1,18 @@
+# Byggmappar (skapas av CMake)
+build/
+build-*/
+
+# Video- och mediafiler: för stora för git
+*.mov
+*.mp4
+*.mkv
+*.mxf
+*.avi
+*.wlc
+*.wlc2
+*.partial
+
+# Skräp från macOS, Python och ImGui
+.DS_Store
+__pycache__/
+imgui.ini

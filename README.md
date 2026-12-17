@@ -1,0 +1,75 @@
+# Widelane Codec
+
+Videoformat och program för professionell uppspelning med låg belastning på datorn.
+
+| Program | Vad det gör |
+|---|---|
+| **WLC Player** | Spelar upp WLC1, WLC2, ProRes, HAP, H.264 och NotchLC med ljud, alfa och skarvfri loop. |
+| **WLC Batch Transcoder** | Konverterar många filer på en gång mellan formaten. |
+
+Ladda ner de färdiga programmen på [utilities.widelane.se/wlc](https://utilities.widelane.se/wlc).
+
+## Ladda ner
+
+Kräver en Mac med Apple-processor (M1 eller senare) och macOS 15 eller senare. Inget annat behöver installeras. Windows stöds inte än.
+
+Programmen är inte signerade med ett Apple-utvecklarkonto, så macOS stoppar dem första gången. Försök öppna programmet, gå sedan till **Systeminställningar → Integritet och säkerhet** och välj **Öppna ändå**.
+
+## Vilket format ska jag välja?
+
+![Vilket format ska jag välja?](docs/valj-format.svg)
+
+WLC1 är gjort för lätt uppspelning, inte för små filer. Detaljrikt material i 4K50 tar ungefär 280–370 MB/s på nivån Standard, så flera lager samtidigt kräver en snabb NVMe-disk. Kornigt material kan bli större än i ProRes 4444.
+
+## Compact, Standard, High och Master
+
+![De fyra kvalitetsnivåerna i WLC1](docs/wlc1-kvalitet.svg)
+
+Nivåerna gäller bara WLC1. De styr hur exakt varje pixel sparas. Uppspelningen belastar processorn ungefär lika mycket på alla nivåer, men högre nivåer kräver mer av disken.
+
+- **Compact:** minst filer. Välj den när många lager ska spelas samtidigt eller när disken är långsam.
+- **Standard:** rätt val för det mesta. Börja här.
+- **High:** för mjuka toningar och stora ytor där du vill ha extra marginal.
+- **Master:** högst kvalitet i WLC1, för material som ska bearbetas eller kodas om. Den är inte helt förlustfri.
+
+**WLC1 Master är inte samma sak som WLC2.** Bara WLC2 är helt förlustfritt, så spara originalet i WLC2.
+
+## Formaten i korthet
+
+| Format | Fil | Bitar | Alfa | Läsa | Skapa |
+|---|---|---|---|---|---|
+| WLC1 | `.mov` | 8, 10, 12 | ja | ja | ja |
+| WLC2 | `.wlc` | 8, 10, 12 | ja | ja | ja |
+| ProRes 422 HQ | `.mov` | 10 | nej | ja | ja |
+| ProRes 4444 | `.mov` | 10 | ja | ja | ja |
+| HAP, HAP Alpha | `.mov` | 8 | HAP Alpha | ja | ja |
+| H.264 | `.mp4` | 8 | nej | ja | ja |
+| NotchLC | `.mov` | 12 | ja | ja | nej |
+
+## Bygga själv
+
+Kräver Xcode-verktygen och Homebrew.
+
+```bash
+brew install cmake ffmpeg sdl2-compat pkgconf
+```
+
+Bygg allt och kör alla tester:
+
+```bash
+./run_wlc2_checks.sh
+```
+
+Gör de två fristående programmen:
+
+```bash
+python3 scripts/package_mac.py
+```
+
+Programmen och kommandoradsverktyget `wlc-transcode` delar samma codec-kod i `src`, `include` och `wlc2_core_work`.
+
+## Licens
+
+Copyright (C) 2026 Widelane. Koden har licensen GNU GPL version 3 eller senare, se `LICENSE`.
+
+De färdiga programmen innehåller FFmpeg med x264 och x265, som har GPL-licens. Licenserna för LZ4, bc7enc och Dear ImGui finns i `THIRD-PARTY.txt`. Länkar till källkoden för exakt de biblioteksversioner som följer med programmen finns i `SOURCE`-filen i varje nedladdning.
