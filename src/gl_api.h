@@ -5,6 +5,7 @@
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
 inline bool load_gl() { return true; }
+inline bool has_persistent_buffers() { return false; }
 #else
 #include <SDL_opengl.h>
 #include <SDL_opengl_glext.h>
@@ -29,6 +30,27 @@ inline bool load_gl() { return true; }
 #define X(type, name) static type name = nullptr;
 WLC_GL_FUNCTIONS(X)
 #undef X
+// Finns i OpenGL 4.4 eller ARB_buffer_storage. Saknas de används den vanliga vägen.
+#define WLC_GL_OPTIONAL(X) \
+    X(PFNGLBUFFERSTORAGEPROC, glBufferStorage) X(PFNGLCOPYBUFFERSUBDATAPROC, glCopyBufferSubData) \
+    X(PFNGLFENCESYNCPROC, glFenceSync) X(PFNGLCLIENTWAITSYNCPROC, glClientWaitSync) X(PFNGLDELETESYNCPROC, glDeleteSync)
+#define X(type, name) static type name = nullptr;
+WLC_GL_OPTIONAL(X)
+#undef X
+inline bool has_persistent_buffers() {
+    static const bool ok = [] {
+        int major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        if (major * 10 + minor < 44 && !SDL_GL_ExtensionSupported("GL_ARB_buffer_storage")) return false;
+        bool all = true;
+#define X(type, name) all = (name = reinterpret_cast<type>(SDL_GL_GetProcAddress(#name))) != nullptr && all;
+        WLC_GL_OPTIONAL(X)
+#undef X
+        return all;
+    }();
+    return ok;
+}
 // Anropas när OpenGL-kontexten är aktiv. false = drivrutinen saknar OpenGL 3.2.
 inline bool load_gl() {
     bool ok = true;
