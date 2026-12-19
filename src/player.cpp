@@ -1,6 +1,7 @@
 #include "wlc.h"
 #include "wlc2_ffmpeg.h"
 #include "player_audio.h"
+#include "wlc1_stream.h"
 
 #include "gl_api.h"
 #if defined(_WIN32)
@@ -88,6 +89,19 @@ struct PlaneView {
 
 enum class PictureKind { RGBA, YUV, GBR };
 
+// Fasta buffertar som både processorn och grafikkortet når. Avkodningstråden packar upp WLC1 direkt
+// hit, så att inget minne behöver skapas eller kopieras en extra gång per bild.
+struct UploadRing {
+    struct Slot { GLuint buf = 0; uint8_t* ptr = nullptr; };
+    std::vector<Slot> slots;
+    size_t capacity = 0;
+    std::mutex mtx;                       // skyddar free_list, tas alltid sist
+    std::vector<int> free_list;
+#if !defined(__APPLE__)
+    std::deque<std::pair<GLsync, std::shared_ptr<int>>> in_flight; // grafikkortet läser fortfarande (bara huvudtråden)
+#endif
+};
+
 struct DecodedVideoFrame {
     int width = 0;
     int height = 0;
@@ -99,6 +113,7 @@ struct DecodedVideoFrame {
     AVColorSpace matrix = AVCOL_SPC_BT709;
     std::vector<PlaneView> planes;
     std::vector<uint8_t> bytes;           // äger pixlarna (eller WLC1-bufferten) ...
+    std::shared_ptr<int> slot;            // ... eller en plats i UploadRing, som lämnas tillbaka automatiskt ...
     std::shared_ptr<AVFrame> av;          // ... eller så gör FFmpeg det
     wlc1::Header wlc1;                    // gäller när is_wlc1_buffer är satt
     bool is_wlc1_buffer = false;          // bytes avkodas av grafikkortet
@@ -145,6 +160,13 @@ struct PlayerState {
     static constexpr size_t MAX_QUEUED_FRAMES = 6;
     std::mutex spare_mtx;                 // skyddar bara spare_buffers, tas alltid sist
     std::vector<std::vector<uint8_t>> spare_buffers; // återanvänds i stället för nytt minne per bild
+    UploadRing ring;
+    std::vector<uint8_t> scratch;         // skyddas av media_mtx
+#if defined(_WIN32)
+    wlc1stream::FrameReader reader;       // egen läsning av WLC1-bilder (media_mtx)
+#endif
+    bool own_reader = false;              // skyddas av media_mtx
+    int read_cursor = 0;                  // nästa bild i filens index (media_mtx)
 
     // Faktisk uppspelnings-FPS
     std::deque<std::chrono::steady_clock::time_point> presented_frame_times;
@@ -164,6 +186,8 @@ struct PlayerState {
     // WLC1-avkodning på grafikkortet
     GLuint wlc1_prog = 0, wlc1_vao = 0, wlc1_fbo = 0;
     GLuint wlc1_buf[3] = {}, wlc1_tex[3][2] = {};
+    GLsizeiptr wlc1_buf_size[3] = {};
+    struct { GLint groups, words, slope, top, count, divisor, first, groups_x; } wlc1_uni{};
     bool has_picture = false;
     DecodedVideoFrame shown;              // beskrivning av bilden på skärmen (utan pixlar)
 
@@ -489,6 +513,62 @@ static void stop_decoder_thread(PlayerState& s) {
     if (s.decode_thread.joinable()) s.decode_thread.join();
 }
 
+// Skapar buffertarna när första bilden är känd. 'raw' är dess storlek: bilder som är mycket större än så
+// får inte plats och går den vanliga vägen.
+static void open_ring(PlayerState& s, const wlc1::Header& h) {
+#if !defined(__APPLE__)
+    if (!has_persistent_buffers()) return;
+    UploadRing& r = s.ring;
+    r.capacity = static_cast<size_t>(std::min<uint64_t>(wlc1stream::max_raw_size(h), uint64_t(h.raw_size) + h.raw_size / 2 + 65536));
+    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    // Kön, en bild under avkodning och tre som grafikkortet kan hålla i.
+    for (size_t i = 0; i < PlayerState::MAX_QUEUED_FRAMES + 4; ++i) {
+        UploadRing::Slot slot;
+        glGenBuffers(1, &slot.buf);
+        glBindBuffer(GL_COPY_READ_BUFFER, slot.buf);
+        glBufferStorage(GL_COPY_READ_BUFFER, static_cast<GLsizeiptr>(r.capacity), nullptr, flags | GL_CLIENT_STORAGE_BIT);
+        slot.ptr = static_cast<uint8_t*>(glMapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(r.capacity), flags));
+        if (!slot.ptr) { glDeleteBuffers(1, &slot.buf); break; }
+        r.slots.push_back(slot);
+        r.free_list.push_back(static_cast<int>(i));
+    }
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+#else
+    (void)s; (void)h;
+#endif
+}
+
+// Anropas på huvudtråden när avkodningen står still och kön är tom.
+static void close_ring(PlayerState& s) {
+#if !defined(__APPLE__)
+    UploadRing& r = s.ring;
+    for (auto& f : r.in_flight) glDeleteSync(f.first);
+    r.in_flight.clear();
+    for (auto& slot : r.slots) glDeleteBuffers(1, &slot.buf); // avslutar även mappningen
+    r.slots.clear();
+    r.free_list.clear();
+    r.capacity = 0;
+#else
+    (void)s;
+#endif
+}
+
+// En ledig plats, eller tomt om bilden inte får plats eller alla är upptagna. Väntar aldrig.
+static std::shared_ptr<int> take_slot(UploadRing& r, size_t bytes) {
+    int i;
+    {
+        std::lock_guard<std::mutex> lock(r.mtx);
+        if (bytes > r.capacity || r.free_list.empty()) return {};
+        i = r.free_list.back();
+        r.free_list.pop_back();
+    }
+    return std::shared_ptr<int>(new int(i), [&r](int* p) {
+        std::lock_guard<std::mutex> lock(r.mtx);
+        r.free_list.push_back(*p);
+        delete p;
+    });
+}
+
 static void close_media(PlayerState& s) {
     stop_decoder_thread(s);
     s.audio.close();
@@ -501,6 +581,13 @@ static void close_media(PlayerState& s) {
         { std::lock_guard<std::mutex> b(s.spare_mtx); s.spare_buffers.clear(); }
         s.end_of_media = false;
     }
+    s.shown = DecodedVideoFrame{};
+    close_ring(s);
+#if defined(_WIN32)
+    s.reader.close();
+#endif
+    s.own_reader = false;
+    s.read_cursor = 0;
     s.presented_frame_times.clear();
     s.audio_tracks.clear();
     if (s.sws_ctx) { sws_freeContext(s.sws_ctx); s.sws_ctx = nullptr; }
@@ -589,6 +676,28 @@ static bool picture_from_avframe(PlayerState& s, std::shared_ptr<AVFrame> f, Dec
 
 enum class DecodeResult { Ok, End, Failed };
 
+// Packar upp ett WLC1-paket, helst direkt till grafikkortets minne. Anroparen håller media_mtx.
+static bool unpack_wlc1(PlayerState& s, const uint8_t* data, size_t size, DecodedVideoFrame& out) {
+    if (!wlc1stream::read_header(data, size, out.wlc1)) return false;
+    if ((out.slot = take_slot(s.ring, out.wlc1.raw_size))) {
+        if (!wlc1stream::unpack_to(data, size, out.wlc1, s.ring.slots[static_cast<size_t>(*out.slot)].ptr, s.scratch)) return false;
+    } else {
+        {
+            std::lock_guard<std::mutex> q(s.spare_mtx);
+            if (!s.spare_buffers.empty()) { out.bytes = std::move(s.spare_buffers.back()); s.spare_buffers.pop_back(); }
+        }
+        if (!wlc1::unpack(data, size, out.wlc1, out.bytes, false)) return false;
+    }
+    out.width = static_cast<int>(out.wlc1.width);
+    out.height = static_cast<int>(out.wlc1.height);
+    out.is_wlc1_buffer = true;
+    uint8_t* none[4] = {};
+    const int stride[4] = {};
+    if (!describe_planes(out, wlc1ff::to_av(out.wlc1), none, stride)) return false;
+    set_color(out, AVColorSpace(out.wlc1.matrix), AVColorRange(out.wlc1.range), AVChromaLocation(out.wlc1.chroma_location));
+    return true;
+}
+
 // Avkodar nästa bild i filen. Anroparen håller media_mtx.
 static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
     out = DecodedVideoFrame{};
@@ -636,6 +745,21 @@ static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
 
     if (!s.fmt || s.video_stream_idx < 0) return DecodeResult::Failed;
     const AVRational tb = s.fmt->streams[s.video_stream_idx]->time_base;
+#if defined(_WIN32)
+    if (s.own_reader) {
+        AVStream* st = s.fmt->streams[s.video_stream_idx];
+        const AVIndexEntry* e = avformat_index_get_entry(st, s.read_cursor);
+        if (!e) return DecodeResult::End;
+        const int64_t pos = e->pos, pts = e->timestamp;
+        const size_t size = static_cast<size_t>(e->size);
+        const AVIndexEntry* after = avformat_index_get_entry(st, ++s.read_cursor);
+        const int64_t dur = after ? after->timestamp - pts : 0; // 0 = räknas ur bildfrekvensen
+        const uint8_t* data = s.reader.read(static_cast<uint64_t>(pos), size);
+        if (!data) return DecodeResult::Failed;
+        s.io_bytes += size;
+        return unpack_wlc1(s, data, size, out) ? finish(pts, dur, tb) : DecodeResult::Failed;
+    }
+#endif
     static thread_local std::unique_ptr<AVPacket, void (*)(AVPacket*)> pkt(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
     for (;;) {
         if (s.dec_ctx) {
@@ -669,22 +793,10 @@ static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
             continue;
         }
         if (wlc1::is_packet(pkt->data, static_cast<size_t>(pkt->size))) {
-            {
-                std::lock_guard<std::mutex> q(s.spare_mtx);
-                if (!s.spare_buffers.empty()) { out.bytes = std::move(s.spare_buffers.back()); s.spare_buffers.pop_back(); }
-            }
-            const bool ok = wlc1::unpack(pkt->data, static_cast<size_t>(pkt->size), out.wlc1, out.bytes, false);
+            const bool ok = unpack_wlc1(s, pkt->data, static_cast<size_t>(pkt->size), out);
             const int64_t pts = pkt->pts, dur = pkt->duration;
             av_packet_unref(pkt.get());
-            if (!ok) return DecodeResult::Failed;
-            out.width = static_cast<int>(out.wlc1.width);
-            out.height = static_cast<int>(out.wlc1.height);
-            out.is_wlc1_buffer = true;
-            uint8_t* none[4] = {};
-            const int stride[4] = {};
-            if (!describe_planes(out, wlc1ff::to_av(out.wlc1), none, stride)) return DecodeResult::Failed;
-            set_color(out, AVColorSpace(out.wlc1.matrix), AVColorRange(out.wlc1.range), AVChromaLocation(out.wlc1.chroma_location));
-            return finish(pts, dur, tb);
+            return ok ? finish(pts, dur, tb) : DecodeResult::Failed;
         }
         wlc::FrameHeader h{};
         const bool ok = wlc::decode_frame_to_rgba(pkt->data, static_cast<size_t>(pkt->size), h, out.bytes);
@@ -708,12 +820,38 @@ static void seek_file_locked(PlayerState& s, double sec) {
         const int64_t pts = static_cast<int64_t>(std::floor((sec + s.start_sec) * v.time_den / v.time_num + 1e-6));
         s.stream_packet_cursor = s.stream_reader.seek_pts(v.id, pts);
     } else if (s.fmt) {
-        const AVStream* st = s.fmt->streams[s.video_stream_idx];
-        av_seek_frame(s.fmt, s.video_stream_idx, static_cast<int64_t>((sec + s.start_sec) / av_q2d(st->time_base)), AVSEEK_FLAG_BACKWARD);
+        AVStream* st = s.fmt->streams[s.video_stream_idx];
+        const int64_t target = static_cast<int64_t>((sec + s.start_sec) / av_q2d(st->time_base));
+        if (s.own_reader) s.read_cursor = std::max(0, av_index_search_timestamp(st, target, AVSEEK_FLAG_BACKWARD));
+        else av_seek_frame(s.fmt, s.video_stream_idx, target, AVSEEK_FLAG_BACKWARD);
         if (s.dec_ctx) avcodec_flush_buffers(s.dec_ctx);
         s.draining = false;
     }
     s.decoded_until = sec;
+}
+
+// Byter till egen läsning när filens index beskriver varje bild exakt. Annars får FFmpeg fortsätta.
+static void open_own_reader(PlayerState& s, const std::string& path) {
+#if defined(_WIN32)
+    if (!s.is_wlc1 || !s.fmt || !s.shown.is_wlc1_buffer || std::strncmp(s.fmt->iformat->name, "mov", 3)) return;
+    AVStream* st = s.fmt->streams[s.video_stream_idx];
+    const int count = avformat_index_get_entries_count(st);
+    if (count < 1 || count != st->nb_frames || !s.reader.open(path)) return;
+    for (int i = 0; i < count; ++i) {
+        const AVIndexEntry* e = avformat_index_get_entry(st, i);
+        if (e->size <= 0 || (e->flags & AVINDEX_DISCARD_FRAME)) { s.reader.close(); return; }
+    }
+    // Läs om första bilden den egna vägen och jämför med det FFmpeg gav.
+    const AVIndexEntry* e = avformat_index_get_entry(st, 0);
+    const uint8_t* data = s.reader.read(static_cast<uint64_t>(e->pos), static_cast<size_t>(e->size));
+    wlc1::Header h;
+    if (!data || !wlc1stream::read_header(data, static_cast<size_t>(e->size), h) || std::memcmp(&h, &s.shown.wlc1, sizeof h) ||
+        std::fabs(double(e->timestamp) * av_q2d(st->time_base) - s.start_sec - s.shown.pts) > 1e-6) { s.reader.close(); return; }
+    s.own_reader = true;
+    s.read_cursor = 1;
+#else
+    (void)s; (void)path;
+#endif
 }
 
 static void decoder_worker_loop(PlayerState* state_ptr) {
@@ -790,31 +928,50 @@ static void decode_wlc1_on_gpu(PlayerState& s, const DecodedVideoFrame& f) {
         glGenFramebuffers(1, &s.wlc1_fbo);
         glGenBuffers(3, s.wlc1_buf);
         glGenTextures(6, &s.wlc1_tex[0][0]);
+        auto uniform = [&](const char* name) { return glGetUniformLocation(s.wlc1_prog, name); };
+        s.wlc1_uni = {uniform("uGroups"), uniform("uWords"), uniform("uSlopeScale"), uniform("uTop"),
+                      uniform("uWordCount"), uniform("uDivisor"), uniform("uFirstGroup"), uniform("uGroupsX")};
     }
     wlc1::Plane planes[4];
     if (!wlc1::layout(f.wlc1, planes)) return;
     const unsigned turn = s.upload_turn++ % 3;
-    const GLsizeiptr size = static_cast<GLsizeiptr>(f.bytes.size());
+    const GLsizeiptr size = static_cast<GLsizeiptr>(f.wlc1.raw_size);
     glBindBuffer(GL_TEXTURE_BUFFER, s.wlc1_buf[turn]);
-    glBufferData(GL_TEXTURE_BUFFER, size, f.bytes.data(), GL_STREAM_DRAW);
+#if !defined(__APPLE__)
+    if (f.slot) {
+        // Grafikkortet hämtar själv bilden till sitt eget minne, i en buffert som återanvänds.
+        const GLsizeiptr room = static_cast<GLsizeiptr>(s.ring.capacity);
+        if (s.wlc1_buf_size[turn] != room) {
+            glBufferData(GL_TEXTURE_BUFFER, room, nullptr, GL_STATIC_COPY);
+            s.wlc1_buf_size[turn] = room;
+        }
+        glBindBuffer(GL_COPY_READ_BUFFER, s.ring.slots[static_cast<size_t>(*f.slot)].buf);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_TEXTURE_BUFFER, 0, 0, size);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        s.ring.in_flight.emplace_back(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0), f.slot);
+    } else
+#endif
+    {
+        glBufferData(GL_TEXTURE_BUFFER, size, f.bytes.data(), GL_STREAM_DRAW);
+        s.wlc1_buf_size[turn] = 0;
+    }
 
     glUseProgram(s.wlc1_prog);
     const GLenum formats[2] = {GL_RGBA32UI, GL_R32UI};
-    const char* names[2] = {"uGroups", "uWords"};
-    auto uniform = [&](const char* name) { return glGetUniformLocation(s.wlc1_prog, name); };
+    const GLint samplers[2] = {s.wlc1_uni.groups, s.wlc1_uni.words};
     for (int i = 0; i < 2; ++i) {
         glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(i));
         glBindTexture(GL_TEXTURE_BUFFER, s.wlc1_tex[turn][i]);
         glTexBuffer(GL_TEXTURE_BUFFER, formats[i], s.wlc1_buf[turn]);
-        glUniform1i(uniform(names[i]), i);
+        glUniform1i(samplers[i], i);
     }
     glActiveTexture(GL_TEXTURE0);
     const int top = (1 << f.wlc1.depth) - 1;
     const bool wide = f.wlc1.depth > 8;
-    glUniform1i(uniform("uSlopeScale"), f.wlc1.depth == 12 ? 4 : 1);
-    glUniform1i(uniform("uTop"), top);
-    glUniform1i(uniform("uWordCount"), static_cast<GLint>(size / 4));
-    glUniform1f(uniform("uDivisor"), wide ? 65535.0f : 255.0f);
+    glUniform1i(s.wlc1_uni.slope, f.wlc1.depth == 12 ? 4 : 1);
+    glUniform1i(s.wlc1_uni.top, top);
+    glUniform1i(s.wlc1_uni.count, static_cast<GLint>(size / 4));
+    glUniform1f(s.wlc1_uni.divisor, wide ? 65535.0f : 255.0f);
     glBindVertexArray(s.wlc1_vao);
     glBindFramebuffer(GL_FRAMEBUFFER, s.wlc1_fbo);
     glDisable(GL_BLEND);
@@ -835,8 +992,8 @@ static void decode_wlc1_on_gpu(PlayerState& s, const DecodedVideoFrame& f) {
         }
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.video_tex[i], 0);
         glViewport(0, 0, w, h);
-        glUniform1i(uniform("uFirstGroup"), static_cast<GLint>(planes[i].first_group));
-        glUniform1i(uniform("uGroupsX"), static_cast<GLint>(planes[i].groups_x));
+        glUniform1i(s.wlc1_uni.first, static_cast<GLint>(planes[i].first_group));
+        glUniform1i(s.wlc1_uni.groups_x, static_cast<GLint>(planes[i].groups_x));
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -885,7 +1042,23 @@ static void upload_frame(PlayerState& s, DecodedVideoFrame& f) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+// Lämnar tillbaka buffertar som grafikkortet har läst klart.
+static void collect_uploads(PlayerState& s) {
+#if !defined(__APPLE__)
+    auto& busy = s.ring.in_flight;
+    while (!busy.empty()) {
+        const GLenum r = glClientWaitSync(busy.front().first, 0, 0);
+        if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) break;
+        glDeleteSync(busy.front().first);
+        busy.pop_front();
+    }
+#else
+    (void)s;
+#endif
+}
+
 static void present_frame(PlayerState& s, DecodedVideoFrame f) {
+    collect_uploads(s);
     upload_frame(s, f);
     s.info.width = f.width;
     s.info.height = f.height;
@@ -896,7 +1069,8 @@ static void present_frame(PlayerState& s, DecodedVideoFrame f) {
         s.info.bit_depth = f.depth;
         s.info.codec_label = f.is_wlc1_buffer ? "WLC1" : "WLC1 (OLD 8-BIT)";
     }
-    if (f.is_wlc1_buffer) {
+    f.slot.reset(); // UploadRing håller platsen tills grafikkortet är klart
+    if (f.is_wlc1_buffer && !f.bytes.empty()) {
         std::lock_guard<std::mutex> q(s.spare_mtx);
         if (s.spare_buffers.size() < PlayerState::MAX_QUEUED_FRAMES + 2) s.spare_buffers.push_back(std::move(f.bytes));
     }
@@ -1132,6 +1306,10 @@ static bool open_media(PlayerState& s, const std::string& path) {
     s.worst_sync = s.worst_gap = 0;
     sync_audio_selection(s);
     present_frame(s, std::move(first));
+    if (s.shown.is_wlc1_buffer) {
+        open_own_reader(s, path);
+        open_ring(s, s.shown.wlc1);
+    }
     start_decoder_thread(s);
     return true;
 }
