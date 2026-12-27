@@ -1,0 +1,57 @@
+# Bygger, testar och paketerar WLC Player och WLC Batch Transcoder för Mac.
+# Startas för hand under fliken Actions, och när själva Mac-bygget ändras: en Mac kostar tio gånger så många minuter som Linux.
+name: Mac
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [scripts/package_mac.py, .github/workflows/mac.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15 # programmen kräver samma version av macOS som de byggs på
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew update --quiet && brew install --quiet cmake ffmpeg sdl2-compat pkgconf
+      - name: Paketera
+        run: python3 scripts/package_mac.py
+      - name: Testa codec och konvertering
+        run: |
+          cmake --build build-release -j 4
+          ctest --test-dir build-release/wlc2_core_work --output-on-failure
+          build-release/wlc1-test
+          python3 tests/test_matrix.py build-release/wlc-transcode
+          python3 tests/test_full_range.py build-release/wlc-transcode
+      - name: Innehållet i paketen
+        run: |
+          mkdir appar
+          for f in build-release/paket/*.dmg; do
+            hdiutil attach -quiet -nobrowse -mountpoint /tmp/disk "$f"
+            ls /tmp/disk; cat "/tmp/disk/Licences and source/SOURCE.txt"
+            cp -R /tmp/disk/*.app appar/
+            hdiutil detach -quiet /tmp/disk
+          done
+          codesign --verify --deep --strict appar/*.app
+          for f in appar/*/Contents/MacOS/*; do lipo -archs "$f"; done
+          # Inget får peka på Homebrew, för det finns inte på andra datorer.
+          if otool -L appar/*/Contents/MacOS/* appar/*/Contents/Frameworks/* | grep -v ':$' | grep /opt/homebrew; then exit 1; fi
+      - name: Styr de paketerade programmen med Companion-modulens egen kod
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi -i sine=440:r=48000:d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac companion.mp4
+          NODE=$(ls -d "$RUNNER_TOOL_CACHE"/node/*/arm64/bin/node | tail -1)
+          sudo mv /opt/homebrew /opt/homebrew-borta # som på en dator utan Homebrew
+          trap 'sudo mv /opt/homebrew-borta /opt/homebrew' EXIT
+          WLC_APPS="$PWD/appar" WLC_CLIP="$PWD/companion.mp4" "$NODE" --test companion-module/test/app.test.js
+        env:
+          SDL_AUDIODRIVER: dummy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paket-mac
+          path: build-release/paket/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,99 @@
+{
+  "name": "WLC",
+  "listName": "WLC Player and Batch Transcoder",
+  "description": "Free video player and batch converter for the WLC1 codec, made for light 4K playback. Mac and Windows.",
+  "intro": "A video codec for live shows, with a player and a converter. WLC1 lets the graphics card do the work, so 4K plays with little load on the processor.",
+  "versions": [
+    { "version": "0.6.0", "date": "2026-12-28", "news": [
+      "Control both programs from Bitfocus Companion, with a module of their own",
+      "Files can be added to the Batch Transcoder queue by starting it with them"
+    ] },
+    { "version": "0.5.0", "date": "2026-12-17", "news": [] }
+  ],
+  "products": [
+    { "id": "player", "name": "WLC Player",
+      "icon": { "file": "wlcplayer.png", "width": 600, "height": 450 },
+      "text": "Plays WLC1, WLC2, ProRes, HAP, H.264 and NotchLC with sound, transparency and seamless loops.",
+      "downloads": [
+        { "label": "Download for Mac", "detail": "M1 or later", "size": "21 MB", "file": "WLC-Player-{version}-mac-arm64.dmg" },
+        { "label": "Download for Windows", "detail": "64-bit", "size": "53 MB", "file": "WLC-Player-{version}-win-x64.zip" }
+      ] },
+    { "id": "transcoder", "name": "WLC Batch Transcoder",
+      "icon": { "file": "wlctranscoder.png", "width": 600, "height": 450 },
+      "text": "Converts many files at once between the formats. Drop the files in, choose a format and start.",
+      "downloads": [
+        { "label": "Download for Mac", "detail": "M1 or later", "size": "22 MB", "file": "WLC-Batch-Transcoder-{version}-mac-arm64.dmg" },
+        { "label": "Download for Windows", "detail": "64-bit", "size": "54 MB", "file": "WLC-Batch-Transcoder-{version}-win-x64.zip" }
+      ] }
+  ],
+  "requirements": "Free and open source. Version {version}.\nMac needs macOS 15 or later. Windows needs version 10 or 11, AVX2 and OpenGL 3.2.",
+  "companion": {
+    "version": "1.0.0", "size": "44 kB", "file": "widelane-wlc-1.0.0.tgz",
+    "text": "One module for both WLC Player and WLC Batch Transcoder. Play, pause, jump, loop and choose audio tracks, with time left on the button. Start the transcoding queue and see how far it has come.",
+    "steps": [
+      "Open Companion on the computer where it runs. Go to Modules › Import module package and choose the downloaded file. Do not unpack it.",
+      "If Companion runs on another computer, click the Companion button at the bottom of WLC Player until it says Network. In WLC Batch Transcoder, choose The whole network under Bitfocus Companion.",
+      "In Companion, go to Connections and add Widelane: WLC Player or WLC Batch Transcoder. Add one connection for each program, choose the program and enter the address. WLC Player uses port 4876 and WLC Batch Transcoder 4886.",
+      "Go to Buttons › Presets › WLC and drag out the buttons you want."
+    ],
+    "note": "Needs version 0.6.0 of the programs or later and Companion 4.0 or later. The connection has no password, so use it on a network you trust."
+  },
+  "sections": [
+    { "title": "What is WLC1?", "content": [
+      "Most codecs use the processor to unpack every picture. A WLC1 file is built so that the graphics card can work out each pixel by itself. The processor only has to read the file and pass it on.",
+      { "list": [
+        "8, 10 or 12 bits per colour, with or without transparency",
+        "Four quality levels, from Compact to Master",
+        "Saved as .mov, but only WLC Player and WLC Batch Transcoder can open it"
+      ] }
+    ] },
+    { "title": "WLC1 compared with other codecs", "content": [
+      "In our test, WLC1 put the least load on the processor. The price is bigger files, so use a fast SSD.",
+      { "heading": "Processor load during playback" },
+      { "note": "Lower is better. 100% is one full processor core." },
+      { "bars": [["WLC1", 28], ["WLC2", 69], ["HAP", 75], ["H.264", 86], ["ProRes 422 HQ", 116], ["ProRes 4444", 154]], "unit": "%", "highlight": "WLC1" },
+      { "heading": "Data read from disk" },
+      { "note": "Lower means smaller files. 100 MB/s is 6 GB per minute." },
+      { "bars": [["H.264", 6], ["HAP", 78], ["ProRes 422 HQ", 79], ["ProRes 4444", 98], ["WLC1", 130], ["WLC2", 176]], "unit": " MB/s", "highlight": "WLC1" },
+      { "note": "Measured with the same 10-second film clip, 4K at 24 frames per second, in WLC Player on a Mac with M2 Pro. WLC1 used the Standard level. Other players, computers and clips give other numbers. Load on the graphics card was not measured." },
+      { "heading": "Which format should I choose?" },
+      { "table": [
+        ["Format", "Best for", "Bits per colour", "Transparency"],
+        ["WLC1", "Live playback in WLC Player", "8, 10, 12", "Yes"],
+        ["WLC2", "Archive and master files", "8, 10, 12", "Yes"],
+        ["ProRes 422 HQ", "Editing in other programs", "10", "No"],
+        ["ProRes 4444", "Editing with transparency", "10", "Yes"],
+        ["HAP", "Media servers that need HAP", "8", "HAP Alpha only"],
+        ["H.264", "Previews, web and email", "8", "No"],
+        ["NotchLC", "Can be played and converted, not created", "12", "Yes"]
+      ] },
+      { "note": "Only WLC2 is lossless: every pixel is saved exactly. HAP has the lowest colour precision, so smooth gradients can show bands." },
+      { "heading": "The four WLC1 levels" },
+      { "table": [
+        ["Level", "Best for", "Data, same clip", "Largest error in test pictures"],
+        ["Compact", "Many layers at once, or a slow disk", "112 MB/s", "8 of 1023 steps"],
+        ["Standard", "Start here", "130 MB/s", "6 of 1023 steps"],
+        ["High", "Smooth gradients", "154 MB/s", "4 of 1023 steps"],
+        ["Master", "Files that will be edited or converted again", "180 MB/s", "2 of 1023 steps"]
+      ] }
+    ] }
+  ],
+  "help": [
+    "Your computer may warn you the first time, because the apps are not registered with Apple or Microsoft.",
+    { "heading": "Mac" },
+    { "steps": [
+      "Open the downloaded file and drag the app to Applications.",
+      "Open the app and close the warning.",
+      "Go to System Settings › Privacy & Security, scroll down and click Open Anyway."
+    ] },
+    "The apps do not work on Macs with an Intel processor.",
+    { "heading": "Windows" },
+    { "steps": [
+      "Right-click the downloaded file and choose Extract All.",
+      "Open the folder and start the .exe file. It needs the other files in the folder.",
+      "If a blue warning appears, click More info and then Run anyway."
+    ] },
+    "The Windows version is new and has not been tested with a real graphics card yet. Try it before you use it in a show."
+  ],
+  "footer": "Free software under the GNU GPL, version 3 or later. [Source code](https://github.com/babyrave95-byte/widelane-codec-source)"
+}

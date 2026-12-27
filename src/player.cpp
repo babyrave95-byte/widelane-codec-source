@@ -2,6 +2,7 @@
 #include "wlc2_ffmpeg.h"
 #include "player_audio.h"
 
+#include "control.h"
 #include "gl_api.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -1136,6 +1137,67 @@ static bool open_media(PlayerState& s, const std::string& path) {
     return true;
 }
 
+// ---------- fjärrstyrning från Bitfocus Companion ----------
+static bool sound_is_off(const PlayerState& s) {
+    return !s.audio_tracks.empty() && std::none_of(s.audio_tracks.begin(), s.audio_tracks.end(), [](const AudioStreamItem& t) { return t.selected; });
+}
+
+static nlohmann::json remote_state(const PlayerState& s) {
+    nlohmann::json tracks = nlohmann::json::array();
+    for (const auto& t : s.audio_tracks) tracks.push_back({{"name", t.label}, {"on", t.selected}});
+    nlohmann::json j = {{"file", s.media_open ? s.info.filename : ""}, {"playing", s.media_open && s.is_playing}, {"loop", s.loop_enabled.load()}, {"tracks", tracks}, {"muted", sound_is_off(s)}};
+    if (!s.media_open) return j;
+    // Hela sekunder och procent, så att inget skickas när ingen knapp skulle ändras.
+    const double at = std::clamp(s.shown.pts, 0.0, s.info.duration_sec);
+    j["time"] = int64_t(at);
+    j["left"] = int64_t(std::ceil(s.info.duration_sec - at));
+    j["length"] = int64_t(std::llround(s.info.duration_sec));
+    j["progress"] = s.info.duration_sec > 0 ? int(100.0 * at / s.info.duration_sec) : 0;
+    j["codec"] = s.info.codec_label;
+    j["width"] = s.info.width;
+    j["height"] = s.info.height;
+    j["fps"] = std::round(s.info.fps * 100.0) / 100.0;
+    j["dropped"] = s.dropped;
+    return j;
+}
+
+static void run_command(PlayerState& s, std::vector<bool>& before_mute, const std::string& cmd, const nlohmann::json& a) {
+    if (cmd == "loop") { s.loop_enabled = control::on_off(a, s.loop_enabled); return; }
+    if (cmd != "play" && cmd != "restart" && cmd != "seek" && cmd != "skip" && cmd != "track" && cmd != "mute") throw std::runtime_error("Unknown command: " + cmd);
+    if (!s.media_open) throw std::runtime_error("No clip is open");
+    if (cmd == "play") {
+        if (control::on_off(a, s.is_playing) != s.is_playing) toggle_play(s);
+    } else if (cmd == "restart") {
+        seek_to(s, 0.0);
+        s.is_playing = true;
+    } else if (cmd == "seek") {
+        const double t = control::number(a, "time");
+        if (t < 0 || t > s.info.duration_sec) throw std::runtime_error("The clip is not that long");
+        seek_to(s, t);
+    } else if (cmd == "skip") {
+        seek_to(s, s.shown.pts + control::number(a, "by"));
+    } else if (cmd == "track") {
+        const double n = control::number(a, "track");
+        if (n < 1 || n > double(s.audio_tracks.size()) || n != std::floor(n)) throw std::runtime_error("There is no such audio track");
+        AudioStreamItem& t = s.audio_tracks[size_t(n) - 1];
+        t.selected = control::on_off(a, t.selected);
+        sync_audio_selection(s);
+    } else if (cmd == "mute") {
+        if (s.audio_tracks.empty()) throw std::runtime_error("The clip has no sound");
+        const bool now = sound_is_off(s), want = control::on_off(a, now);
+        if (want == now) return;
+        if (want) {
+            before_mute.clear();
+            for (auto& t : s.audio_tracks) { before_mute.push_back(t.selected); t.selected = false; }
+        } else {
+            // Samma spår som innan. Annars spår 1 och 2, som när ett klipp öppnas.
+            const bool known = before_mute.size() == s.audio_tracks.size();
+            for (size_t i = 0; i < s.audio_tracks.size(); ++i) s.audio_tracks[i].selected = known ? before_mute[i] : i < 2;
+        }
+        sync_audio_selection(s);
+    }
+}
+
 struct UILayout {
     RectF menu_bar;
     RectF audio_menu_btn;
@@ -1143,6 +1205,7 @@ struct UILayout {
     RectF btn_play_pause;
     RectF btn_loop;
     RectF btn_inspect;
+    RectF btn_companion;
     std::vector<RectF> audio_item_rects;
     RectF preset_12_rect;
     RectF preset_all_rect;
@@ -1167,6 +1230,7 @@ static UILayout compute_ui_layout(const PlayerState& s, int win_w, int win_h) {
     ui.btn_play_pause = { 24.0f, btn_y, 110.0f, btn_h };
     ui.btn_loop       = { 144.0f, btn_y, 100.0f, btn_h };
     ui.btn_inspect    = { 254.0f, btn_y, 115.0f, btn_h };
+    ui.btn_companion  = { 379.0f, btn_y, 310.0f, btn_h };
 
     if (s.audio_menu_open) {
         float item_h = 24.0f;
@@ -1268,7 +1332,7 @@ static void append_text_px(
     }
 }
 
-static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui, bool controls_visible) {
+static void render_scene(SDL_Window* window, PlayerState& s, const control::Remote& remote, const UILayout& ui, bool controls_visible) {
     int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
     SDL_GetWindowSize(window, &win_w, &win_h);
     SDL_GL_GetDrawableSize(window, &draw_w, &draw_h);
@@ -1480,14 +1544,15 @@ static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui,
         std::string d_line   = "DISK READ: " + format_1_decimal(current_disk_mb) + " MB/S";
         std::string st_line  = std::string("STATE: ") + (s.is_playing ? "PLAY" : "PAUSED") +
                                "  LOOP: " + (s.loop_enabled ? "ON" : "OFF");
+        std::string co_line  = "COMPANION: " + remote.status();
 
         size_t max_chars = std::max({
             f_line.size(), s_line.size(), c_line.size(), a_line.size(), r_line.size(),
-            fps_line.size(), p_line.size(), d_line.size(), st_line.size()
+            fps_line.size(), p_line.size(), d_line.size(), st_line.size(), co_line.size()
         });
         float needed_w = static_cast<float>(max_chars) * 12.0f + 36.0f;
         float box_w = std::clamp(needed_w, 560.0f, std::max(560.0f, static_cast<float>(win_w) - 40.0f));
-        float box_h = 348.0f;
+        float box_h = 366.0f;
         float box_x = 20.0f;
         float box_y = 42.0f;
 
@@ -1504,6 +1569,7 @@ static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui,
         append_text_px(batch, draw_w, draw_h, sx, sy, p_line,   box_x + 16.0f, box_y + 120.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
         append_text_px(batch, draw_w, draw_h, sx, sy, d_line,   box_x + 16.0f, box_y + 138.0f, 2.0f, false, 0.45f, 0.85f, 1.0f, 1.0f);
         append_text_px(batch, draw_w, draw_h, sx, sy, st_line,  box_x + 16.0f, box_y + 156.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
+        append_text_px(batch, draw_w, draw_h, sx, sy, co_line,  box_x + 16.0f, box_y + 174.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
 
         const std::vector<float> wave_copy = s.audio.waveform();
         bool any_audio_selected = false;
@@ -1512,7 +1578,7 @@ static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui,
         }
 
         float wx = box_x + 16.0f;
-        float wy = box_y + 180.0f;
+        float wy = box_y + 198.0f;
         float ww = box_w - 32.0f;
         float wh = 150.0f;
         append_quad_px(batch, draw_w, draw_h, wx * sx, wy * sy, ww * sx, wh * sy,
@@ -1619,6 +1685,14 @@ static void render_scene(SDL_Window* window, PlayerState& s, const UILayout& ui,
                        s.inspector_open ? 0.47f : 0.25f, s.inspector_open ? 0.37f : 0.27f, s.inspector_open ? 0.69f : 0.31f, 0.96f);
         append_text_px(batch, draw_w, draw_h, sx, sy, "INSPECT",
                        ui.btn_inspect.x + ui.btn_inspect.w * 0.5f, ui.btn_inspect.y + 10.0f, 2.0f, true, 0.96f, 0.97f, 0.99f, 1.0f);
+
+        const bool remote_on = remote.access() != control::Access::Off;
+        append_quad_px(batch, draw_w, draw_h, ui.btn_companion.x * sx, ui.btn_companion.y * sy,
+                       ui.btn_companion.w * sx, ui.btn_companion.h * sy, 0, 0, 1, 1,
+                       remote_on ? 0.22f : 0.25f, remote_on ? 0.45f : 0.27f, remote_on ? 0.42f : 0.31f, 0.96f);
+        append_text_px(batch, draw_w, draw_h, sx, sy,
+                       !remote_on ? "COMPANION: OFF" : remote.access() == control::Access::Network ? "COMPANION: NETWORK" : "COMPANION: THIS COMPUTER",
+                       ui.btn_companion.x + ui.btn_companion.w * 0.5f, ui.btn_companion.y + 10.0f, 2.0f, true, 0.96f, 0.97f, 0.99f, 1.0f);
     }
 
     flush_batch(white_tex, batch);
@@ -1679,6 +1753,12 @@ int main(int argc, char** argv) {
             SDL_SetWindowTitle(window, ("WLC Player - " + player.info.filename).c_str());
         }
     }
+
+    // Varje fönster får en egen port, så att flera spelare kan styras var för sig. Vid mätning ska inget annat köras.
+    control::Remote remote("WLC Player", 4876, 4);
+    std::vector<bool> before_mute;
+    std::string remote_status;
+    if (check_sec <= 0) remote.start();
 
     bool running = true, dirty = true, controls_were_visible = false;
     const auto check_start = std::chrono::steady_clock::now();
@@ -1764,6 +1844,10 @@ int main(int argc, char** argv) {
                     } else if (!handled && point_in_rect(mx, my, ui.btn_inspect)) {
                         player.inspector_open = !player.inspector_open;
                         handled = true;
+                    } else if (!handled && point_in_rect(mx, my, ui.btn_companion)) {
+                        remote.set_access(remote.access() == control::Access::ThisComputer ? control::Access::Network
+                                        : remote.access() == control::Access::Network ? control::Access::Off : control::Access::ThisComputer);
+                        handled = true;
                     }
                 }
                 (void)handled;
@@ -1781,6 +1865,9 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (remote.update([&](const std::string& cmd, const nlohmann::json& args) { run_command(player, before_mute, cmd, args); })) dirty = true;
+        if (player.inspector_open && remote.status() != remote_status) { remote_status = remote.status(); dirty = true; }
+
         if (player.pending_seek >= 0.0f) {
             sync_transport(player); // tysta ljudet medan man drar i tidslinjen
             seek_to(player, static_cast<double>(player.pending_seek) * player.info.duration_sec);
@@ -1789,11 +1876,12 @@ int main(int argc, char** argv) {
         }
         sync_transport(player);
         if (update_playback(player)) dirty = true;
+        if (remote.due(std::chrono::milliseconds(100))) remote.publish(remote_state(player));
         if (controls_visible != controls_were_visible) { controls_were_visible = controls_visible; dirty = true; }
 
         // Rita bara när något ändrats, så vilar CPU och GPU däremellan.
         if (dirty) {
-            render_scene(window, player, ui, controls_visible);
+            render_scene(window, player, remote, ui, controls_visible);
             dirty = false;
             if (check_sec > 0 && !shot_path.empty() &&
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - check_start).count() >= check_sec - 0.2) {
@@ -1824,6 +1912,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    remote.stop();
     close_media(player);
     glDeleteTextures(4, player.video_tex);
     glDeleteBuffers(12, &player.upload_buf[0][0]);

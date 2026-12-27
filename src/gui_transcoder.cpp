@@ -3,6 +3,7 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
 
+#include "control.h"
 #include "gl_api.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -247,7 +248,7 @@ static void run_transcode_job(TranscodeJob& job, std::mutex& mtx, TargetCodec ta
     job.audio_tracks = r.audio_tracks;
 }
 
-int main(int, char**) {
+int main(int argc, char** argv) {
 #if defined(_WIN32)
     SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1"); // skarp bild och läsbar text på skalade skärmar
 #endif
@@ -348,6 +349,76 @@ int main(int, char**) {
         jobs.push_back(std::move(job));
     };
 
+    // Filer och mappar som släpps på programmets ikon i Windows
+    for (int i = 1; i < argc; ++i) add_path_to_queue(fs::path(argv[i]));
+
+    auto start_queue = [&]() {
+        cancel_requested = false;
+        is_running = true;
+        if (worker_thread.joinable()) worker_thread.join();
+
+        TargetCodec codec_to_run = selected_codec;
+        int quality_to_run = wlc_quality;
+
+        worker_thread = std::thread([&, codec_to_run, quality_to_run]() {
+            while (!cancel_requested) {
+                int next_idx = -1;
+                {
+                    std::lock_guard<std::mutex> lock(jobs_mtx);
+                    for (size_t i = 0; i < jobs.size(); ++i) {
+                        if (jobs[i].status == JobStatus::Pending) {
+                            next_idx = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                }
+                if (next_idx == -1) break;
+                run_transcode_job(jobs[next_idx], jobs_mtx, codec_to_run, quality_to_run, cancel_requested);
+            }
+            is_running = false;
+        });
+    };
+
+    // Fjärrstyrning från Bitfocus Companion. Port 4876-4879 används av WLC Player.
+    control::Remote remote("WLC Batch Transcoder", 4886, 1);
+    auto run_command = [&](const std::string& cmd, const nlohmann::json&) {
+        if (cmd == "start") {
+            if (is_running) throw std::runtime_error("The queue is already running");
+            bool pending = false;
+            {
+                std::lock_guard<std::mutex> lock(jobs_mtx);
+                for (const auto& j : jobs) pending = pending || j.status == JobStatus::Pending;
+            }
+            if (!pending) throw std::runtime_error("There are no files waiting in the queue");
+            start_queue();
+        } else if (cmd == "cancel") {
+            if (!is_running) throw std::runtime_error("Nothing is running");
+            cancel_requested = true;
+        } else throw std::runtime_error("Unknown command: " + cmd);
+    };
+    auto remote_state = [&]() {
+        std::lock_guard<std::mutex> lock(jobs_mtx);
+        int count[4] = {};
+        double sum = 0;
+        nlohmann::json j = {{"running", is_running.load()}, {"cancelling", is_running && cancel_requested}, {"file", ""}, {"info", ""}, {"progress", 0}};
+        for (const auto& job : jobs) {
+            ++count[int(job.status)];
+            sum += job.status == JobStatus::Done || job.status == JobStatus::Failed ? 1.0 : job.status == JobStatus::Encoding ? double(job.progress) : 0.0;
+            if (job.status == JobStatus::Encoding) {
+                j["file"] = job.filename;
+                j["info"] = job.info_text;
+                j["progress"] = int(job.progress * 100.0f);
+            }
+        }
+        j["files"] = jobs.size();
+        j["waiting"] = count[int(JobStatus::Pending)];
+        j["done"] = count[int(JobStatus::Done)];
+        j["failed"] = count[int(JobStatus::Failed)];
+        j["total"] = jobs.empty() ? 0 : int(100.0 * sum / double(jobs.size()) + 1e-6);
+        return j;
+    };
+    remote.start();
+
     bool app_running = true;
     while (app_running) {
         SDL_Event event;
@@ -367,6 +438,9 @@ int main(int, char**) {
                 }
             }
         }
+
+        remote.update(run_command, "cancel");
+        if (remote.due(std::chrono::milliseconds(200))) remote.publish(remote_state());
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -490,30 +564,7 @@ int main(int, char**) {
         if (!is_running) {
             ImGui::BeginDisabled(!has_pending);
             if (ImGui::Button("Start Batch Encode", ImVec2(180, 34))) {
-                cancel_requested = false;
-                is_running = true;
-                if (worker_thread.joinable()) worker_thread.join();
-
-                TargetCodec codec_to_run = selected_codec;
-                int quality_to_run = wlc_quality;
-
-                worker_thread = std::thread([&, codec_to_run, quality_to_run]() {
-                    while (!cancel_requested) {
-                        int next_idx = -1;
-                        {
-                            std::lock_guard<std::mutex> lock(jobs_mtx);
-                            for (size_t i = 0; i < jobs.size(); ++i) {
-                                if (jobs[i].status == JobStatus::Pending) {
-                                    next_idx = static_cast<int>(i);
-                                    break;
-                                }
-                            }
-                        }
-                        if (next_idx == -1) break;
-                        run_transcode_job(jobs[next_idx], jobs_mtx, codec_to_run, quality_to_run, cancel_requested);
-                    }
-                    is_running = false;
-                });
+                start_queue();
             }
             ImGui::EndDisabled();
 
@@ -533,6 +584,15 @@ int main(int, char**) {
             }
             ImGui::PopStyleColor();
         }
+
+        ImGui::SameLine(0.0f, 20.0f);
+        ImGui::BeginGroup();
+        ImGui::SetNextItemWidth(170.0f);
+        const char* access_labels[] = {"Off", "This computer only", "The whole network"};
+        int access_idx = static_cast<int>(remote.access());
+        if (ImGui::Combo("Bitfocus Companion", &access_idx, access_labels, 3)) remote.set_access(static_cast<control::Access>(access_idx));
+        ImGui::TextDisabled("%s", remote.access() == control::Access::Off ? "Companion cannot control the queue" : remote.status().c_str());
+        ImGui::EndGroup();
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -571,6 +631,7 @@ int main(int, char**) {
         SDL_GL_SwapWindow(window);
     }
 
+    remote.stop();
     cancel_requested = true;
     if (worker_thread.joinable()) worker_thread.join();
 

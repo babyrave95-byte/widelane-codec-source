@@ -1,0 +1,21 @@
+{
+  "name": "widelane-wlc",
+  "version": "1.0.0",
+  "description": "Control WLC Player and WLC Batch Transcoder from Bitfocus Companion",
+  "main": "src/main.js",
+  "type": "commonjs",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "author": "Widelane",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "companion-module-build --ignore-license-rules"
+  },
+  "engines": { "node": "^22.12" },
+  "dependencies": {
+    "@companion-module/base": "~1.12.1"
+  },
+  "devDependencies": {
+    "@companion-module/tools": "^2.9.1"
+  }
+}

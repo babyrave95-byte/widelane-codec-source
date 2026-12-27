@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WidelaneCodec VERSION 0.4.0 LANGUAGES C CXX)
+project(WidelaneCodec VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +59,15 @@ FetchContent_Declare(
 FetchContent_GetProperties(imgui)
 if(NOT imgui_POPULATED)
     FetchContent_Populate(imgui)
+endif()
+
+# Hämta nlohmann/json (MIT-licens), för fjärrstyrningen
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
+FetchContent_GetProperties(json)
+if(NOT json_POPULATED)
+    FetchContent_Populate(json)
 endif()
 
 # Kärnbiblioteket libwlc: WLC1 (wlc1.cpp) och läsning av äldre WLC1-filer (wlc_color, wlc_codec)
@@ -269,6 +278,16 @@ if(APPLE)
 elseif(WIN32)
     target_link_libraries(wlc1-gpu-test PRIVATE opengl32)
 endif()
+
+# Fjärrstyrning från Bitfocus Companion
+foreach(app wlc-player wlc-gui wlc1-gpu-test) # testet bygger in player.cpp
+    target_sources(${app} PRIVATE src/control.cpp)
+    target_include_directories(${app} SYSTEM PRIVATE ${json_SOURCE_DIR}/include)
+    target_compile_definitions(${app} PRIVATE WLC_VERSION="${PROJECT_VERSION}")
+    if(WIN32)
+        target_link_libraries(${app} PRIVATE ws2_32)
+    endif()
+endforeach()
 
 # Test av NotchLC-läsningen. Behöver en riktig NotchLC-fil.
 add_executable(notchlc-test tests/notchlc_test.cpp)

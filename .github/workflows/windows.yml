@@ -8,6 +8,28 @@ on:
 permissions:
   contents: read
 jobs:
+  companion:
+    # Companion-modulen: testas och packas. Byggs här och inte på en egen dator, så att inget användarnamn följer med i filen.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: companion-module
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: node --test test/module.test.js
+      - run: npm run package
+      - run: tar tzvf widelane-wlc-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-module
+          path: companion-module/widelane-wlc-*.tgz
+          if-no-files-found: error
+          retention-days: 30
   build:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -51,6 +73,7 @@ jobs:
           ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=50:d=2 -f lavfi -i sine=440:r=48000:d=2 -c:v prores_ks -profile:v 4444 -pix_fmt yuv444p10le -c:a pcm_s24le "prov/in/Åska på ön.mov"
           for c in wlc1 wlc2 prores4444 prores422 hap hapalpha h264; do build-win/wlc-transcode.exe $c prov/ut "prov/in/Åska på ön.mov"; done
           ls -l prov/ut
+          ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi -i sine=440:r=48000:d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac prov/companion.mp4
       - name: Testa de paketerade programmen utan byggverktyg
         shell: pwsh
         run: |
@@ -90,6 +113,16 @@ jobs:
           $bmp.Save("$PWD\prov\transcoder.png")
           if (-not $p.HasExited) { $p.Kill() }
           if ($bad) { exit 1 }
+      - name: Styr de paketerade programmen med Companion-modulens egen kod
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory prov\appar | Out-Null
+          Copy-Item -Recurse -Force prov\spelare\*, prov\transcoder\* prov\appar
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          $env:WLC_APPS = "$PWD\prov\appar"
+          $env:WLC_CLIP = "$PWD\prov\companion.mp4"
+          node --test companion-module/test/app.test.js
+          if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

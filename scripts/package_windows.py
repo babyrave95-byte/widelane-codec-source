@@ -6,6 +6,9 @@ Körs i MSYS2 (CLANG64) efter bygget, normalt av .github/workflows/windows.yml:
 """
 import os, re, shutil, subprocess, sys
 
+import release_texts
+from release_texts import VERSION
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.abspath(sys.argv[1])
 OUT = os.path.join(BUILD, "paket")
@@ -35,17 +38,32 @@ def collect(start):
     return found
 
 
-def licenses(libraries, folder):
+def owners_of(libraries):
     # pacman vet vilket paket varje fil kommer från.
     unix = subprocess.run(["cygpath", "-u", *libraries], check=True, stdout=subprocess.PIPE, text=True).stdout.split("\n")
-    owners = subprocess.run(["pacman", "-Qoq", *[p for p in unix if p]], check=True, stdout=subprocess.PIPE, text=True).stdout.split()
-    for package in sorted(set(owners)):
+    return sorted(set(subprocess.run(["pacman", "-Qoq", *[p for p in unix if p]], check=True, stdout=subprocess.PIPE, text=True).stdout.split()))
+
+
+def licenses(packages, folder):
+    for package in packages:
         name = re.sub(r"^mingw-w64-clang-x86_64-", "", package)
         source = os.path.join(PREFIX, "share", "licenses", name)
         if os.path.isdir(source):
             shutil.copytree(source, os.path.join(folder, name), dirs_exist_ok=True)
 
 
+def source_links(packages):
+    database = subprocess.run(["cygpath", "-m", "/var/lib/pacman/local"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    links = set()
+    for package in packages:
+        version = subprocess.run(["pacman", "-Q", package], check=True, stdout=subprocess.PIPE, text=True).stdout.split()[1]
+        text = open(os.path.join(database, f"{package}-{version}", "desc"), encoding="utf-8").read()
+        base = re.search(r"%BASE%\n(.+)", text)[1]
+        links.add(f"https://repo.msys2.org/mingw/sources/{base}-{version.replace(':', '~')}.src.tar.zst")
+    return links
+
+
+release_texts.check_version()
 shutil.rmtree(OUT, ignore_errors=True)
 for app, logo in APPS.items():
     folder = os.path.join(OUT, app)
@@ -56,6 +74,8 @@ for app, logo in APPS.items():
     libraries = collect(exe)
     for name, path in libraries.items():
         shutil.copy(path, os.path.join(folder, name))
-    licenses(list(libraries.values()), os.path.join(folder, "Licenses"))
-    archive = shutil.make_archive(os.path.join(OUT, app.replace(" ", "-") + "-Windows-x64"), "zip", OUT, app)
+    packages = owners_of(list(libraries.values()))
+    licenses(packages, os.path.join(folder, "Licenses"))
+    release_texts.write(folder, BUILD, "windows", source_links(packages), "The libraries were built by MSYS2. Some packages share one source package. Build recipes: https://github.com/msys2/MINGW-packages")
+    archive = shutil.make_archive(os.path.join(OUT, f"{app.replace(' ', '-')}-{VERSION}-win-x64"), "zip", OUT, app)
     print(f"{os.path.basename(archive)}: {len(libraries)} DLL-filer, {os.path.getsize(archive) / 1e6:.0f} MB")

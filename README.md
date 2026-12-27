@@ -11,9 +11,9 @@ Ladda ner de färdiga programmen på [utilities.widelane.se/wlc](https://utiliti
 
 ## Ladda ner
 
-**Mac:** filerna som slutar på `macOS-arm64`. Kräver en Mac med Apple-processor (M1 eller senare) och macOS 15 eller senare.
+**Mac:** filerna som slutar på `mac-arm64.dmg`. Kräver en Mac med Apple-processor (M1 eller senare) och macOS 15 eller senare.
 
-**Windows:** filerna som slutar på `Windows-x64`. Kräver 64-bitars Windows 10 (1903) eller senare, en processor med AVX2 (de flesta sedan cirka 2015) och en grafikdrivrutin med OpenGL 3.2. Packa upp hela mappen och starta `.exe`-filen inuti, den behöver filerna bredvid sig. Programmen är inte signerade, så Windows kan visa en blå varningsruta första gången: välj **Mer information** och sedan **Kör ändå**.
+**Windows:** filerna som slutar på `win-x64.zip`. Kräver 64-bitars Windows 10 (1903) eller senare, en processor med AVX2 (de flesta sedan cirka 2015) och en grafikdrivrutin med OpenGL 3.2. Packa upp hela mappen och starta `.exe`-filen inuti, den behöver filerna bredvid sig. Programmen är inte signerade, så Windows kan visa en blå varningsruta första gången: välj **Mer information** och sedan **Kör ändå**.
 
 Windows-versionen är byggd och testad på GitHubs Windows-maskin, men ännu inte på en PC med riktigt grafikkort och ljudkort.
 
@@ -52,6 +52,10 @@ Nivåerna gäller bara WLC1. De styr hur exakt varje pixel sparas. Uppspelningen
 | H.264 | `.mp4` | 8 | nej | ja | ja |
 | NotchLC | `.mov` | 12 | ja | ja | nej |
 
+## Bitfocus Companion
+
+Från version 0.6.0 kan båda programmen styras från Companion, med en egen modul: se [companion-module](companion-module/companion/HELP.md). Från början får bara samma dator styra.
+
 ## Bygga själv
 
 Kräver Xcode-verktygen och Homebrew.
@@ -78,4 +82,4 @@ Programmen och kommandoradsverktyget `wlc-transcode` delar samma codec-kod i `sr
 
 Copyright (C) 2026 Widelane. Koden har licensen GNU GPL version 3 eller senare, se `LICENSE`.
 
-De färdiga programmen innehåller FFmpeg med x264 och x265, som har GPL-licens. Licenserna för LZ4, bc7enc och Dear ImGui finns i `THIRD-PARTY.txt`. Länkar till källkoden för exakt de biblioteksversioner som följer med programmen finns i `SOURCE`-filen i varje nedladdning.
+De färdiga programmen innehåller FFmpeg med x264 och x265, som har GPL-licens. Licenserna för LZ4, bc7enc, Dear ImGui och nlohmann/json finns i `THIRD-PARTY.txt`. Länkar till källkoden för exakt de biblioteksversioner som följer med programmen finns i `SOURCE`-filen i varje nedladdning.

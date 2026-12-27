@@ -1,0 +1,22 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "id": "widelane-wlc",
+  "name": "widelane-wlc",
+  "shortname": "WLC",
+  "description": "Control WLC Player and WLC Batch Transcoder: playback, sound and the queue, with full feedback",
+  "version": "0.0.0",
+  "license": "GPL-3.0-or-later",
+  "repository": "git+https://github.com/babyrave95-byte/widelane-codec-source.git",
+  "bugs": "https://github.com/babyrave95-byte/widelane-codec-source/issues",
+  "maintainers": [{ "name": "Widelane", "email": "" }],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "0.0.0",
+    "entrypoint": "../src/main.js"
+  },
+  "manufacturer": "Widelane",
+  "products": ["WLC Player", "WLC Batch Transcoder"],
+  "keywords": ["video", "playback", "transcoder", "codec"]
+}

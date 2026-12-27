@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Gör fristående program för macOS: bygger in alla bibliotek, signerar lokalt och packar varje app i en egen zip.
+"""Gör fristående program för macOS: bygger in alla bibliotek, signerar lokalt och packar varje app i en egen dmg.
 
   python3 scripts/package_mac.py            # resultatet hamnar i build-release/paket
 """
-import os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
+
+import release_texts
+from release_texts import VERSION
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build-release")
@@ -54,6 +57,19 @@ def copy_license(library, folder):
             shutil.copy(os.path.join(top, file), os.path.join(folder, name, file))
 
 
+def source_links(libraries):
+    formulas = sorted({path.split("/Cellar/")[1].split("/")[0] for path in libraries if "/Cellar/" in path})
+    links = set()
+    for formula in json.loads(run("brew", "info", "--json=v2", "--formula", *formulas))["formulae"]:
+        installed = formula["installed"][0]["version"].split("_")[0]
+        if formula["versions"]["stable"] != installed:
+            sys.exit(f"{formula['name']} {installed} är inte Homebrews senaste version, så länken till källkoden stämmer inte. Kör brew upgrade.")
+        source = formula["urls"]["stable"]
+        commit = f" (commit {source['revision']})" if source.get("revision") else ""
+        links.add(f"{formula['name']} {installed}\n  {source['url']}{commit}")
+    return links
+
+
 def bundle(app_name):
     app = os.path.join(OUT, app_name + ".app")
     shutil.copytree(os.path.join(BUILD, app_name + ".app"), app, symlinks=True)
@@ -91,11 +107,17 @@ def bundle(app_name):
         run("codesign", "--force", "--sign", "-", os.path.join(frameworks, name))
     run("codesign", "--force", "--deep", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
-    archive = os.path.join(OUT, app_name.replace(" ", "-") + "-macOS-arm64.zip")
-    run("ditto", "-c", "-k", "--keepParent", app, archive)
+    disk = os.path.join(OUT, app_name + " disk")
+    os.makedirs(disk)
+    run("ditto", app, os.path.join(disk, app_name + ".app"))
+    os.symlink("/Applications", os.path.join(disk, "Applications"))
+    release_texts.write(os.path.join(disk, "Licences and source"), BUILD, "mac", source_links(copied), "The libraries were built by Homebrew. Build recipes: https://github.com/Homebrew/homebrew-core")
+    archive = os.path.join(OUT, f"{app_name.replace(' ', '-')}-{VERSION}-mac-arm64.dmg")
+    run("hdiutil", "create", "-quiet", "-volname", app_name, "-srcfolder", disk, "-format", "UDZO", "-ov", archive)
     print(f"{archive}: {len(copied)} bibliotek, {os.path.getsize(archive) / 1e6:.0f} MB")
 
 
+release_texts.check_version()
 shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)
 run("cmake", "-S", ROOT, "-B", BUILD, "-DWLC_PORTABLE=ON")
