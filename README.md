@@ -56,6 +56,19 @@ Nivåerna gäller bara WLC1. De styr hur exakt varje pixel sparas. Uppspelningen
 
 Från version 0.6.0 kan båda programmen styras från Companion, med en egen modul: se [companion-module](companion-module/companion/HELP.md). Från början får bara samma dator styra.
 
+## Bevaka en mapp
+
+Från version 0.8.0 kan WLC Batch Transcoder bevaka en mapp och själv konvertera nya filer med de val som är gjorda.
+
+1. Välj format, kvalitet och utmapp.
+2. Klicka på **Watch Folder**, välj mappen och klicka på **Start Watching**.
+
+- Undermappar är med, och behålls i utmappen. Filer som redan är konverterade hoppas över.
+- En fil konverteras när den har legat stilla i fem sekunder, så att den hinner kopieras klart.
+- Byts en fil ut mot en nyare med samma namn konverteras den igen, och den gamla konverterade filen ersätts.
+- Valen är låsta medan bevakningen är på. **Cancel** stänger också av bevakningen.
+- Var bevakningen på när programmet stängdes fortsätter den när programmet startas.
+
 ## Bygga själv
 
 Kräver Xcode-verktygen och Homebrew.

@@ -3,6 +3,7 @@
 #include "player_audio.h"
 
 #include "control.h"
+#include "deep_screen.h"
 #include "gl_api.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -64,6 +65,7 @@ struct ClipInfo {
     int width = 0;
     int height = 0;
     int bit_depth = 0;
+    std::string color_space;
     int audio_sample_rate_hz = 0;
     double fps = 30.0;
     double actual_fps = 0.0;
@@ -96,8 +98,12 @@ struct DecodedVideoFrame {
     int depth = 8;
     bool has_alpha = false;
     bool full_range = false;
+    bool yuv_file = false;                // filen är YUV, även om bilden konverterats till RGB
     bool chroma_left = false;             // horisontellt halverad kroma, vänsterplacerad
     AVColorSpace matrix = AVCOL_SPC_BT709;
+    AVColorSpace stated_matrix = AVCOL_SPC_UNSPECIFIED; // som det står i filen
+    AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+    AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
     std::vector<PlaneView> planes;
     std::vector<uint8_t> bytes;           // äger pixlarna (eller WLC1-bufferten) ...
     std::shared_ptr<AVFrame> av;          // ... eller så gör FFmpeg det
@@ -261,7 +267,22 @@ static const uint8_t* glyph_5x7(char c) {
     static const uint8_t par_l[7]   = {0x02,0x04,0x08,0x08,0x08,0x04,0x02};
     static const uint8_t par_r[7]   = {0x08,0x04,0x02,0x02,0x02,0x04,0x08};
 
+    static const uint8_t j_ch[7]    = {0x07,0x02,0x02,0x02,0x02,0x12,0x0C};
+    static const uint8_t q_ch[7]    = {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D};
+    static const uint8_t under[7]   = {0x00,0x00,0x00,0x00,0x00,0x00,0x1F};
+    static const uint8_t plus[7]    = {0x00,0x04,0x04,0x1F,0x04,0x04,0x00};
+    static const uint8_t ring_a[7]  = {0x04,0x0A,0x04,0x0E,0x11,0x1F,0x11};
+    static const uint8_t dots_a[7]  = {0x0A,0x00,0x0E,0x11,0x1F,0x11,0x11};
+    static const uint8_t dots_o[7]  = {0x0A,0x00,0x0E,0x11,0x11,0x11,0x0E};
+
     switch (std::toupper(static_cast<unsigned char>(c))) {
+        case 'J': return j_ch;
+        case 'Q': return q_ch;
+        case '_': return under;
+        case '+': return plus;
+        case 1:   return ring_a; // se ui_text
+        case 2:   return dots_a;
+        case 3:   return dots_o;
         case 'A': return a_ch;
         case 'B': return b_ch;
         case 'C': return c_ch;
@@ -310,6 +331,16 @@ static const uint8_t* glyph_5x7(char c) {
     }
 }
 
+// Filnamn är UTF-8, men texten ritas med ett tecken per byte. Å, Ä och Ö får egna koder. macOS skriver dem ofta som bokstav + prick.
+static std::string ui_text(std::string s) {
+    const std::pair<const char*, char> list[] = {
+        {"\xC3\x85", 1}, {"\xC3\xA5", 1}, {"A\xCC\x8A", 1}, {"a\xCC\x8A", 1}, {"\xC3\x84", 2}, {"\xC3\xA4", 2}, {"A\xCC\x88", 2}, {"a\xCC\x88", 2},
+        {"\xC3\x96", 3}, {"\xC3\xB6", 3}, {"O\xCC\x88", 3}, {"o\xCC\x88", 3}};
+    for (const auto& [from, to] : list)
+        for (size_t at; (at = s.find(from)) != std::string::npos;) s.replace(at, std::strlen(from), 1, to);
+    return s;
+}
+
 static std::string format_1_decimal(double v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.1f", v);
@@ -333,7 +364,8 @@ static int detect_bit_depth(AVPixelFormat fmt, bool is_wlc1) {
     const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(fmt);
     if (!desc || desc->nb_components <= 0) return 8;
     int depth = desc->comp[0].depth;
-    if (depth >= 12) return 12;
+    if (depth > 12) return 16;
+    if (depth == 12) return 12;
     if (depth >= 10) return 10;
     return 8;
 }
@@ -545,11 +577,15 @@ static bool describe_planes(DecodedVideoFrame& out, AVPixelFormat fmt, uint8_t* 
                               AV_CEIL_RSHIFT(out.height, chroma ? d->log2_chroma_h : 0), stride[i], 1, bytes});
     }
     out.kind = rgb ? PictureKind::GBR : PictureKind::YUV;
+    out.yuv_file = !rgb;
     out.chroma_left = !rgb && d->log2_chroma_w == 1;
     return true;
 }
 
-static void set_color(DecodedVideoFrame& out, AVColorSpace cs, AVColorRange range, AVChromaLocation loc) {
+static void set_color(DecodedVideoFrame& out, AVColorSpace cs, AVColorRange range, AVChromaLocation loc, int primaries, int transfer) {
+    out.stated_matrix = cs;
+    out.primaries = static_cast<AVColorPrimaries>(primaries);
+    out.transfer = static_cast<AVColorTransferCharacteristic>(transfer);
     out.matrix = wlc2ff::effective_matrix(cs, out.height);
     out.full_range = range == AVCOL_RANGE_JPEG;
     if (loc == AVCHROMA_LOC_CENTER || loc == AVCHROMA_LOC_TOP || loc == AVCHROMA_LOC_BOTTOM) out.chroma_left = false;
@@ -564,26 +600,32 @@ static bool picture_from_avframe(PlayerState& s, std::shared_ptr<AVFrame> f, Dec
     out.height = f->height;
     const auto fmt = static_cast<AVPixelFormat>(f->format);
     if (describe_planes(out, fmt, f->data, f->linesize)) {
-        set_color(out, f->colorspace, is_full_range_format(fmt) ? AVCOL_RANGE_JPEG : f->color_range, f->chroma_location);
+        set_color(out, f->colorspace, is_full_range_format(fmt) ? AVCOL_RANGE_JPEG : f->color_range, f->chroma_location, f->color_primaries, f->color_trc);
         out.av = std::move(f);
         return true;
     }
-    // Ovanliga format (t.ex. NV12): konvertera på CPU med rätt färgmatris.
+    // Ovanliga format (t.ex. NV12): konvertera på CPU med rätt färgmatris, till 16 bitar om filen har fler än 8.
+    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
+    const bool wide = d && d->comp[0].depth > 8;
+    const AVPixelFormat to = wide ? AV_PIX_FMT_GBRAP16LE : AV_PIX_FMT_RGBA;
     if (!s.sws_ctx || s.sws_key[0] != f->width || s.sws_key[1] != f->height || s.sws_key[2] != f->format) {
         if (s.sws_ctx) sws_freeContext(s.sws_ctx);
-        s.sws_ctx = sws_getContext(f->width, f->height, fmt, f->width, f->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        s.sws_ctx = sws_getContext(f->width, f->height, fmt, f->width, f->height, to, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (!s.sws_ctx) return false;
         const int* coef = sws_getCoefficients(wlc2ff::effective_matrix(f->colorspace, f->height));
         sws_setColorspaceDetails(s.sws_ctx, coef, f->color_range == AVCOL_RANGE_JPEG, coef, 1, 0, 1 << 16, 1 << 16);
         s.sws_key[0] = f->width; s.sws_key[1] = f->height; s.sws_key[2] = f->format;
     }
-    out.bytes.resize(static_cast<size_t>(out.width) * out.height * 4);
+    const size_t row = static_cast<size_t>(out.width) * (wide ? 2 : 4);
+    out.bytes.resize(row * out.height * (wide ? 4 : 1));
     uint8_t* dst[4] = {out.bytes.data()};
-    int lines[4] = {out.width * 4};
+    int lines[4] = {static_cast<int>(row)};
+    for (int i = 1; wide && i < 4; ++i) { dst[i] = dst[i - 1] + row * out.height; lines[i] = lines[0]; }
     if (sws_scale(s.sws_ctx, f->data, f->linesize, 0, f->height, dst, lines) != f->height) return false;
-    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
     const bool alpha = d && (d->flags & AV_PIX_FMT_FLAG_ALPHA);
-    if (!describe_planes(out, AV_PIX_FMT_RGBA, dst, lines)) return false;
+    if (!describe_planes(out, to, dst, lines)) return false;
+    set_color(out, f->colorspace, f->color_range, f->chroma_location, f->color_primaries, f->color_trc);
+    out.yuv_file = d && !(d->flags & AV_PIX_FMT_FLAG_RGB) && d->nb_components >= 3;
     out.has_alpha = alpha;
     return true;
 }
@@ -631,7 +673,7 @@ static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
             const auto& p = out.planes[i];
             if (i >= v.planes.size() || p.height > int(v.planes[i].height) || p.width * p.components * p.bytes_per_sample > p.stride) return DecodeResult::Failed;
         }
-        set_color(out, AVColorSpace(v.color.matrix), AVColorRange(v.color.range), AVChromaLocation(v.color.chroma_location));
+        set_color(out, AVColorSpace(v.color.matrix), AVColorRange(v.color.range), AVChromaLocation(v.color.chroma_location), v.color.primaries, v.color.transfer);
         return finish(packet.pts, packet.duration, AVRational{int(v.time_num), int(v.time_den)});
     }
 
@@ -684,7 +726,7 @@ static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
             uint8_t* none[4] = {};
             const int stride[4] = {};
             if (!describe_planes(out, wlc1ff::to_av(out.wlc1), none, stride)) return DecodeResult::Failed;
-            set_color(out, AVColorSpace(out.wlc1.matrix), AVColorRange(out.wlc1.range), AVChromaLocation(out.wlc1.chroma_location));
+            set_color(out, AVColorSpace(out.wlc1.matrix), AVColorRange(out.wlc1.range), AVChromaLocation(out.wlc1.chroma_location), out.wlc1.primaries, out.wlc1.transfer);
             return finish(pts, dur, tb);
         }
         wlc::FrameHeader h{};
@@ -886,11 +928,44 @@ static void upload_frame(PlayerState& s, DecodedVideoFrame& f) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+// Filens färgrymd som text till inforutan. Det som inte står i filen sägs inte stå där.
+static std::string describe_color(const DecodedVideoFrame& f) {
+    std::string out;
+    switch (f.primaries) {
+        case AVCOL_PRI_BT709:     out = "REC.709"; break;
+        case AVCOL_PRI_BT2020:    out = "REC.2020"; break;
+        case AVCOL_PRI_SMPTE432:  out = "DISPLAY P3"; break;
+        case AVCOL_PRI_SMPTE431:  out = "DCI-P3"; break;
+        case AVCOL_PRI_BT470BG:   out = "REC.601 PAL"; break;
+        case AVCOL_PRI_SMPTE170M:
+        case AVCOL_PRI_SMPTE240M: out = "REC.601 NTSC"; break;
+        case AVCOL_PRI_SMPTE428:  out = "XYZ"; break;
+        default: {
+            const char* name = f.primaries == AVCOL_PRI_UNSPECIFIED ? nullptr : av_color_primaries_name(f.primaries);
+            out = name && std::strcmp(name, "reserved") ? name : "NOT SET IN FILE";
+        }
+    }
+    switch (f.transfer) {
+        case AVCOL_TRC_SMPTE2084:    out += " PQ (HDR)"; break;
+        case AVCOL_TRC_ARIB_STD_B67: out += " HLG (HDR)"; break;
+        case AVCOL_TRC_IEC61966_2_1: out += " SRGB"; break;
+        case AVCOL_TRC_LINEAR:       out += " LINEAR"; break;
+        default: break;
+    }
+    if (!f.yuv_file) return out + "  RGB";
+    const AVColorSpace m = f.matrix;
+    out += std::string("  YUV ") + (m == AVCOL_SPC_BT709 ? "709" : m == AVCOL_SPC_BT2020_NCL ? "2020"
+           : m == AVCOL_SPC_SMPTE170M || m == AVCOL_SPC_BT470BG ? "601" : m == AVCOL_SPC_SMPTE240M ? "240M" : m == AVCOL_SPC_FCC ? "FCC" : "709");
+    if (f.stated_matrix == AVCOL_SPC_UNSPECIFIED || f.stated_matrix == AVCOL_SPC_RESERVED) out += " (GUESSED)";
+    return out + (f.full_range ? "  FULL RANGE" : "  VIDEO RANGE");
+}
+
 static void present_frame(PlayerState& s, DecodedVideoFrame f) {
     upload_frame(s, f);
     s.info.width = f.width;
     s.info.height = f.height;
     s.info.has_alpha = f.has_alpha;
+    s.info.color_space = describe_color(f);
     s.info.current_frame = static_cast<int64_t>(std::llround(f.pts * s.info.fps)) + 1;
     if (s.info.total_frames > 0) s.info.current_frame = std::min(s.info.current_frame, s.info.total_frames);
     if (s.is_wlc1) {
@@ -1198,6 +1273,13 @@ static void run_command(PlayerState& s, std::vector<bool>& before_mute, const st
     }
 }
 
+constexpr float CHAR_W = 12.0f; // ett tecken i gränssnittets text
+
+static std::string audio_menu_label(const PlayerState& s) {
+    const auto on = std::count_if(s.audio_tracks.begin(), s.audio_tracks.end(), [](const auto& t) { return t.selected; });
+    return "AUDIO TRACKS (" + std::to_string(on) + "/" + std::to_string(s.audio_tracks.size()) + ")";
+}
+
 struct UILayout {
     RectF menu_bar;
     RectF audio_menu_btn;
@@ -1218,7 +1300,7 @@ static UILayout compute_ui_layout(const PlayerState& s, int win_w, int win_h) {
     float h = static_cast<float>(std::max(1, win_h));
 
     ui.menu_bar = { 0.0f, 0.0f, w, 28.0f };
-    ui.audio_menu_btn = { 10.0f, 3.0f, 195.0f, 22.0f };
+    ui.audio_menu_btn = { 10.0f, 3.0f, static_cast<float>(audio_menu_label(s).size()) * CHAR_W + 14.0f, 22.0f };
 
     float bottom_panel_h = 82.0f;
     float panel_y = h - bottom_panel_h;
@@ -1234,14 +1316,16 @@ static UILayout compute_ui_layout(const PlayerState& s, int win_w, int win_h) {
 
     if (s.audio_menu_open) {
         float item_h = 24.0f;
+        float item_w = 260.0f;
+        for (const auto& t : s.audio_tracks) item_w = std::max(item_w, static_cast<float>(t.label.size() + 4) * CHAR_W + 10.0f);
         float start_y = ui.menu_bar.y + ui.menu_bar.h + 2.0f;
         for (size_t i = 0; i < s.audio_tracks.size(); ++i) {
-            ui.audio_item_rects.push_back({ 10.0f, start_y + i * item_h, 260.0f, item_h - 2.0f });
+            ui.audio_item_rects.push_back({ 10.0f, start_y + i * item_h, item_w, item_h - 2.0f });
         }
         float p_y = start_y + s.audio_tracks.size() * item_h + 4.0f;
-        ui.preset_12_rect   = { 10.0f, p_y, 260.0f, item_h - 2.0f };
-        ui.preset_all_rect  = { 10.0f, p_y + item_h, 260.0f, item_h - 2.0f };
-        ui.preset_mute_rect = { 10.0f, p_y + item_h * 2.0f, 260.0f, item_h - 2.0f };
+        ui.preset_12_rect   = { 10.0f, p_y, item_w, item_h - 2.0f };
+        ui.preset_all_rect  = { 10.0f, p_y + item_h, item_w, item_h - 2.0f };
+        ui.preset_mute_rect = { 10.0f, p_y + item_h * 2.0f, item_w, item_h - 2.0f };
     }
 
     return ui;
@@ -1332,7 +1416,7 @@ static void append_text_px(
     }
 }
 
-static void render_scene(SDL_Window* window, PlayerState& s, const control::Remote& remote, const UILayout& ui, bool controls_visible) {
+static void render_scene(SDL_Window* window, PlayerState& s, const DeepScreen& screen, const control::Remote& remote, const UILayout& ui, bool controls_visible) {
     int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
     SDL_GetWindowSize(window, &win_w, &win_h);
     SDL_GL_GetDrawableSize(window, &draw_w, &draw_h);
@@ -1531,9 +1615,12 @@ static void render_scene(SDL_Window* window, PlayerState& s, const control::Remo
 
         bool keeping_up = (!s.is_playing) || (s.info.actual_fps >= s.info.fps * 0.96);
 
-        std::string f_line   = "FILE: " + (s.info.filename.empty() ? "NONE" : s.info.filename);
+        // Ett namn som inte får plats i fönstret kortas i mitten, så att rutan alltid täcker texten.
+        const size_t room = static_cast<size_t>(std::max(20.0f, (static_cast<float>(win_w) - 72.0f) / CHAR_W));
+        std::string f_line   = "FILE: " + (s.info.filename.empty() ? "NONE" : ui_text(s.info.filename));
+        if (f_line.size() > room) f_line = f_line.substr(0, room / 2 - 2) + "..." + f_line.substr(f_line.size() - (room - room / 2 - 1));
         std::string s_line   = "SIZE ON DISK: " + (s.info.file_size_bytes > 0 ? format_file_size(s.info.file_size_bytes) : "0.0 MB");
-        std::string c_line   = "CODEC: " + s.info.codec_label + "  DEPTH: " + std::to_string(s.info.bit_depth) + " BIT";
+        std::string c_line   = "CODEC: " + s.info.codec_label + "  FILE DEPTH: " + std::to_string(s.info.bit_depth) + " BIT";
         std::string a_line   = std::string("ALPHA: ") + (s.info.has_alpha ? "YES" : "NO") +
                                "  SAMPLE RATE: " + (s.info.audio_sample_rate_hz > 0 ? (std::to_string(s.info.audio_sample_rate_hz) + " HZ") : "NONE");
         std::string r_line   = "RES: " + std::to_string(s.info.width) + "X" + std::to_string(s.info.height);
@@ -1545,31 +1632,35 @@ static void render_scene(SDL_Window* window, PlayerState& s, const control::Remo
         std::string st_line  = std::string("STATE: ") + (s.is_playing ? "PLAY" : "PAUSED") +
                                "  LOOP: " + (s.loop_enabled ? "ON" : "OFF");
         std::string co_line  = "COMPANION: " + remote.status();
+        // Ytan kan ha fler bitar än skärmen, och då är det skärmen som avgör.
+        const int shown_bits = std::min(screen.surface_bits(), screen.display_bits() ? screen.display_bits() : 16);
+        std::string cs_line  = "COLOR SPACE: " + (s.has_picture ? s.info.color_space : "NONE");
+        std::string sc_line  = "WINDOW: " + (screen.surface_bits() > 10 ? std::string("16 BIT FLOAT") : std::to_string(screen.surface_bits()) + " BIT") +
+                               (screen.display_bits() ? "  DISPLAY: " + std::to_string(screen.display_bits()) + " BIT" : "");
 
-        size_t max_chars = std::max({
-            f_line.size(), s_line.size(), c_line.size(), a_line.size(), r_line.size(),
-            fps_line.size(), p_line.size(), d_line.size(), st_line.size(), co_line.size()
-        });
-        float needed_w = static_cast<float>(max_chars) * 12.0f + 36.0f;
-        float box_w = std::clamp(needed_w, 560.0f, std::max(560.0f, static_cast<float>(win_w) - 40.0f));
-        float box_h = 366.0f;
-        float box_x = 20.0f;
-        float box_y = 42.0f;
+        struct Line { const std::string& text; float r, g, b; };
+        const Line list[] = {
+            {f_line, 0.95f, 0.96f, 0.98f}, {s_line, 0.95f, 0.96f, 0.98f}, {c_line, 0.95f, 0.96f, 0.98f}, {cs_line, 0.95f, 0.96f, 0.98f},
+            {sc_line, shown_bits < s.info.bit_depth ? 0.98f : 0.95f, shown_bits < s.info.bit_depth ? 0.75f : 0.96f, shown_bits < s.info.bit_depth ? 0.35f : 0.98f},
+            {a_line, 0.95f, 0.96f, 0.98f}, {r_line, 0.95f, 0.96f, 0.98f},
+            {fps_line, keeping_up ? 0.35f : 0.98f, keeping_up ? 0.90f : 0.42f, keeping_up ? 0.55f : 0.35f},
+            {p_line, 0.95f, 0.96f, 0.98f}, {d_line, 0.45f, 0.85f, 1.0f}, {st_line, 0.95f, 0.96f, 0.98f}, {co_line, 0.95f, 0.96f, 0.98f},
+        };
+        size_t max_chars = 0;
+        for (const Line& l : list) max_chars = std::max(max_chars, l.text.size());
+        const float text_h = static_cast<float>(std::size(list)) * 18.0f;
+        const float box_w = std::max(560.0f, static_cast<float>(max_chars) * CHAR_W + 32.0f);
+        const float box_h = text_h + 186.0f;
+        const float box_x = 20.0f;
+        const float box_y = 42.0f;
 
         append_quad_px(batch, draw_w, draw_h, box_x * sx, box_y * sy, box_w * sx, box_h * sy,
                        0, 0, 1, 1, 0.18f, 0.19f, 0.21f, 0.88f);
-
-        append_text_px(batch, draw_w, draw_h, sx, sy, f_line,   box_x + 16.0f, box_y + 12.0f,  2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, s_line,   box_x + 16.0f, box_y + 30.0f,  2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, c_line,   box_x + 16.0f, box_y + 48.0f,  2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, a_line,   box_x + 16.0f, box_y + 66.0f,  2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, r_line,   box_x + 16.0f, box_y + 84.0f,  2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, fps_line, box_x + 16.0f, box_y + 102.0f, 2.0f, false,
-                       keeping_up ? 0.35f : 0.98f, keeping_up ? 0.90f : 0.42f, keeping_up ? 0.55f : 0.35f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, p_line,   box_x + 16.0f, box_y + 120.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, d_line,   box_x + 16.0f, box_y + 138.0f, 2.0f, false, 0.45f, 0.85f, 1.0f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, st_line,  box_x + 16.0f, box_y + 156.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
-        append_text_px(batch, draw_w, draw_h, sx, sy, co_line,  box_x + 16.0f, box_y + 174.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
+        float line_y = box_y + 12.0f;
+        for (const Line& l : list) {
+            append_text_px(batch, draw_w, draw_h, sx, sy, l.text, box_x + 16.0f, line_y, 2.0f, false, l.r, l.g, l.b, 1.0f);
+            line_y += 18.0f;
+        }
 
         const std::vector<float> wave_copy = s.audio.waveform();
         bool any_audio_selected = false;
@@ -1578,7 +1669,7 @@ static void render_scene(SDL_Window* window, PlayerState& s, const control::Remo
         }
 
         float wx = box_x + 16.0f;
-        float wy = box_y + 198.0f;
+        float wy = box_y + text_h + 18.0f;
         float ww = box_w - 32.0f;
         float wh = 150.0f;
         append_quad_px(batch, draw_w, draw_h, wx * sx, wy * sy, ww * sx, wh * sy,
@@ -1607,12 +1698,7 @@ static void render_scene(SDL_Window* window, PlayerState& s, const control::Remo
         append_quad_px(batch, draw_w, draw_h, ui.menu_bar.x * sx, ui.menu_bar.y * sy, ui.menu_bar.w * sx, ui.menu_bar.h * sy,
                        0, 0, 1, 1, 0.13f, 0.14f, 0.16f, 0.92f);
 
-        int active_count = 0;
-        for (const auto& tr : s.audio_tracks) {
-            if (tr.selected) active_count++;
-        }
-        std::string menu_label = "AUDIO TRACKS (" + std::to_string(active_count) + "/" +
-                                 std::to_string(s.audio_tracks.size()) + ")";
+        const std::string menu_label = audio_menu_label(s);
         append_quad_px(batch, draw_w, draw_h,
                        ui.audio_menu_btn.x * sx, ui.audio_menu_btn.y * sy,
                        ui.audio_menu_btn.w * sx, ui.audio_menu_btn.h * sy,
@@ -1623,14 +1709,14 @@ static void render_scene(SDL_Window* window, PlayerState& s, const control::Remo
         if (s.audio_menu_open) {
             float drop_h = static_cast<float>(s.audio_tracks.size() + 3) * 24.0f + 10.0f;
             append_quad_px(batch, draw_w, draw_h, 8.0f * sx, (ui.menu_bar.y + ui.menu_bar.h) * sy,
-                           264.0f * sx, drop_h * sy, 0, 0, 1, 1, 0.15f, 0.16f, 0.19f, 0.97f);
+                           (ui.preset_12_rect.w + 4.0f) * sx, drop_h * sy, 0, 0, 1, 1, 0.15f, 0.16f, 0.19f, 0.97f);
 
             for (size_t i = 0; i < s.audio_tracks.size() && i < ui.audio_item_rects.size(); ++i) {
                 const auto& r = ui.audio_item_rects[i];
                 const auto& tr = s.audio_tracks[i];
                 append_quad_px(batch, draw_w, draw_h, r.x * sx, r.y * sy, r.w * sx, r.h * sy, 0, 0, 1, 1,
                                tr.selected ? 0.22f : 0.20f, tr.selected ? 0.45f : 0.22f, tr.selected ? 0.31f : 0.24f, 0.96f);
-                std::string line = (tr.selected ? "[X] " : "[ ] ") + tr.label;
+                std::string line = (tr.selected ? "[X] " : "[ ] ") + ui_text(tr.label);
                 append_text_px(batch, draw_w, draw_h, sx, sy, line, r.x + 6.0f, r.y + 4.0f, 2.0f, false, 0.95f, 0.96f, 0.98f, 1.0f);
             }
 
@@ -1731,6 +1817,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
+    auto screen_ptr = std::make_unique<DeepScreen>();
+    DeepScreen& screen = *screen_ptr;
+    screen.open(window);
 
     PlayerState player;
 
@@ -1746,6 +1835,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--check" && i + 1 < argc) check_sec = std::atof(argv[++i]);
         else if (a == "--shot" && i + 1 < argc) shot_path = argv[++i];
+        else if (a == "--inspect") player.inspector_open = true;
         else open_path = a;
     }
     if (!open_path.empty()) {
@@ -1859,6 +1949,11 @@ int main(int argc, char** argv) {
                     player.inspector_open = !player.inspector_open;
                 } else if (event.key.keysym.sym == SDLK_SPACE) {
                     toggle_play(player);
+                } else if (event.key.keysym.sym == SDLK_F11 || event.key.keysym.sym == SDLK_f ||
+                           (event.key.keysym.sym == SDLK_ESCAPE && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))) {
+                    // Windows kan bara visa 10 bitar när bilden täcker hela skärmen (om HDR är av).
+                    const bool full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+                    SDL_SetWindowFullscreen(window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                 } else if (event.key.keysym.sym == SDLK_l) {
                     player.loop_enabled = !player.loop_enabled;
                 }
@@ -1881,21 +1976,25 @@ int main(int argc, char** argv) {
 
         // Rita bara när något ändrats, så vilar CPU och GPU däremellan.
         if (dirty) {
-            render_scene(window, player, remote, ui, controls_visible);
+            int draw_w = 0, draw_h = 0;
+            SDL_GL_GetDrawableSize(window, &draw_w, &draw_h);
+            screen.begin(draw_w, draw_h, player.has_picture ? player.shown.depth : 8);
+            render_scene(window, player, screen, remote, ui, controls_visible);
             dirty = false;
             if (check_sec > 0 && !shot_path.empty() &&
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - check_start).count() >= check_sec - 0.2) {
-                int w = 0, h = 0;
-                SDL_GL_GetDrawableSize(window, &w, &h);
-                std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3);
+                // Fler än 8 bitar i ytan ger en bild med 16 bitar, så att det går att se att inget rundats bort.
+                const int w = draw_w, h = draw_h, bytes = screen.surface_bits() > 8 ? 2 : 1;
+                std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3 * bytes);
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
-                glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+                glReadPixels(0, 0, w, h, GL_RGB, bytes == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, px.data());
+                if (bytes == 2) for (size_t i = 0; i + 1 < px.size(); i += 2) std::swap(px[i], px[i + 1]);
                 std::ofstream out(shot_path, std::ios::binary);
-                out << "P6\n" << w << " " << h << "\n255\n";
-                for (int y = h - 1; y >= 0; --y) out.write(reinterpret_cast<const char*>(&px[static_cast<size_t>(y) * w * 3]), w * 3);
+                out << "P6\n" << w << " " << h << (bytes == 2 ? "\n65535\n" : "\n255\n");
+                for (int y = h - 1; y >= 0; --y) out.write(reinterpret_cast<const char*>(&px[static_cast<size_t>(y) * w * 3 * bytes]), w * 3 * bytes);
                 shot_path.clear();
             }
-            SDL_GL_SwapWindow(window);
+            screen.present();
         } else {
             SDL_WaitEventTimeout(nullptr, player.audio_running || (player.media_open && !player.cued) ? 2 : 50);
         }
@@ -1903,10 +2002,10 @@ int main(int argc, char** argv) {
         if (check_sec > 0) {
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - check_start).count();
             if (wall >= check_sec) {
-                std::printf("presented=%llu dropped=%llu worst_sync_ms=%.1f worst_gap_ms=%.0f fps=%.2f/%.2f audio_tracks=%zu cpu=%.0f%%\n",
+                std::printf("presented=%llu dropped=%llu worst_sync_ms=%.1f worst_gap_ms=%.0f fps=%.2f/%.2f audio_tracks=%zu cpu=%.0f%% depth=%d window=%d display=%d\n",
                             (unsigned long long)player.presented, (unsigned long long)player.dropped, player.worst_sync * 1000, player.worst_gap * 1000,
                             player.info.actual_fps, player.info.fps, player.audio_tracks.size(),
-                            100.0 * (cpu_seconds() - check_cpu) / wall);
+                            100.0 * (cpu_seconds() - check_cpu) / wall, player.info.bit_depth, screen.surface_bits(), screen.display_bits());
                 running = false;
             }
         }
@@ -1925,6 +2024,7 @@ int main(int argc, char** argv) {
     }
     if (player.logo.id != 0) glDeleteTextures(1, &player.logo.id);
 
+    screen_ptr.reset();
     SDL_GL_DeleteContext(gl_context);
     SDL_DestroyWindow(window);
     SDL_Quit();

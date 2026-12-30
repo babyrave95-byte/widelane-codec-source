@@ -6,6 +6,7 @@ cmake -S . -B build-fixed
 cmake --build build-fixed -j 8
 ctest --test-dir build-fixed/wlc2_core_work --output-on-failure
 build-fixed/wlc1-test
+build-fixed/watch-folder-test
 build-fixed/wlc1-gpu-test
 python3 tests/test_matrix.py build-fixed/wlc-transcode
 python3 tests/test_loop_audio.py build-fixed

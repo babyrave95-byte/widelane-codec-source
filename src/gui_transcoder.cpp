@@ -1,4 +1,5 @@
 #include "wlc_transcode.h"
+#include "watch_folder.h"
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
@@ -12,7 +13,8 @@
 
 #include <iostream>
 #include <vector>
-#include <deque>
+#include <fstream>
+#include <list>
 #include <string>
 #include <filesystem>
 #include <functional>
@@ -52,6 +54,7 @@ struct TranscodeJob {
     std::string info_text = "Waiting in queue...";
     bool has_alpha = false;
     int audio_tracks = 0;
+    bool watched = false; // kom från mappbevakningen
 };
 
 struct LogoTexture {
@@ -66,12 +69,12 @@ static std::string build_output_path(const fs::path& input_file, const std::stri
     return out_file.string();
 }
 
-// Öppnar inbyggd Finder (macOS) eller Explorer (Windows) för att välja utmapp
-static std::string open_native_folder_dialog() {
+// Öppnar inbyggd Finder (macOS) eller Explorer (Windows) för att välja en mapp
+static std::string open_native_folder_dialog(const std::string& title) {
     std::string result;
 #if defined(__APPLE__)
-    const char* cmd = "osascript -e 'POSIX path of (choose folder with prompt \"Select Output Folder\")' 2>/dev/null";
-    FILE* pipe = popen(cmd, "r");
+    const std::string cmd = "osascript -e 'POSIX path of (choose folder with prompt \"" + title + "\")' 2>/dev/null";
+    FILE* pipe = popen(cmd.c_str(), "r");
     if (pipe) {
         char buffer[1024];
         if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
@@ -89,7 +92,7 @@ static std::string open_native_folder_dialog() {
         DWORD options = 0;
         dialog->GetOptions(&options);
         dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-        dialog->SetTitle(L"Select Output Folder");
+        dialog->SetTitle(std::wstring(title.begin(), title.end()).c_str()); // bara våra egna engelska titlar
         IShellItem* item = nullptr;
         if (SUCCEEDED(dialog->Show(GetActiveWindow())) && SUCCEEDED(dialog->GetResult(&item))) {
             PWSTR path = nullptr;
@@ -214,11 +217,33 @@ static LogoTexture load_logo_texture(const std::string& path) {
     return tex;
 }
 
-static bool is_supported_video_ext(const fs::path& p) {
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext == ".wlc" || ext == ".wlc2" || ext == ".mov" || ext == ".mp4" || ext == ".mkv" || ext == ".avi" ||
-           ext == ".mxf" || ext == ".webm" || ext == ".m4v" || ext == ".ts";
+// ---------- valen, som sparas till nästa gång ----------
+static const char* const FORMAT_KEYS[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264"};
+
+struct Choices {
+    TargetCodec codec = TargetCodec::WLC1;
+    int quality = 2;
+    std::string output, watch;
+    bool watching = false;
+};
+
+static Choices load_choices() {
+    Choices c;
+    std::ifstream in(control::data_path("transcoder.json"));
+    const auto j = nlohmann::json::parse(in, nullptr, false);
+    if (!j.is_object()) return c;
+    auto text = [&](const char* key) { return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string(); };
+    for (int i = 0; i < 7; ++i) if (text("format") == FORMAT_KEYS[i]) c.codec = TargetCodec(i);
+    if (j.contains("quality") && j["quality"].is_number_integer()) c.quality = std::clamp(j["quality"].get<int>(), 1, 4);
+    c.output = text("output");
+    c.watch = text("watch");
+    c.watching = !c.watch.empty() && j.contains("watching") && j["watching"] == true;
+    return c;
+}
+
+static void save_choices(const Choices& c) {
+    const nlohmann::json j = {{"format", FORMAT_KEYS[int(c.codec)]}, {"quality", c.quality}, {"output", c.output}, {"watch", c.watch}, {"watching", c.watching}};
+    std::ofstream(control::data_path("transcoder.json"), std::ios::trunc) << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
 }
 
 // Kör ett jobb i kön genom den gemensamma motorn (wlc_transcode.cpp).
@@ -230,6 +255,10 @@ static void run_transcode_job(TranscodeJob& job, std::mutex& mtx, TargetCodec ta
         job.status = JobStatus::Encoding;
         o.input = job.input_path;
         o.output = job.output_path;
+    }
+    if (job.watched) { // undermapparna från den bevakade mappen skapas vid behov
+        std::error_code ec;
+        fs::create_directories(fs::path(o.output).parent_path(), ec);
     }
     o.target = target;
     o.wlc1_quality = wlc_quality;
@@ -310,15 +339,17 @@ int main(int argc, char** argv) {
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
-    std::deque<TranscodeJob> jobs; // deque: pågående jobb flyttas inte i minnet när filer läggs till
+    std::list<TranscodeJob> jobs; // list: pågående jobb ligger kvar i minnet när andra läggs till eller tas bort
     std::mutex jobs_mtx;
     std::atomic<bool> is_running{false};
     std::atomic<bool> cancel_requested{false};
     std::thread worker_thread;
 
-    TargetCodec selected_codec = TargetCodec::WLC1;
-    int wlc_quality = 2;
-    std::string output_dir_str = "";
+    Choices choices = load_choices();
+    TargetCodec& selected_codec = choices.codec;
+    int& wlc_quality = choices.quality;
+    std::string& output_dir_str = choices.output;
+    WatchFolder watcher;
 
     auto refresh_pending_paths = [&]() {
         std::lock_guard<std::mutex> lock(jobs_mtx);
@@ -362,26 +393,69 @@ int main(int argc, char** argv) {
 
         worker_thread = std::thread([&, codec_to_run, quality_to_run]() {
             while (!cancel_requested) {
-                int next_idx = -1;
+                TranscodeJob* next = nullptr;
                 {
                     std::lock_guard<std::mutex> lock(jobs_mtx);
-                    for (size_t i = 0; i < jobs.size(); ++i) {
-                        if (jobs[i].status == JobStatus::Pending) {
-                            next_idx = static_cast<int>(i);
+                    for (auto& j : jobs) {
+                        if (j.status == JobStatus::Pending) {
+                            next = &j;
+                            next->status = JobStatus::Encoding; // från och med nu får bara den här tråden röra jobbet
                             break;
                         }
                     }
                 }
-                if (next_idx == -1) break;
-                run_transcode_job(jobs[next_idx], jobs_mtx, codec_to_run, quality_to_run, cancel_requested);
+                if (!next) break;
+                run_transcode_job(*next, jobs_mtx, codec_to_run, quality_to_run, cancel_requested);
             }
             is_running = false;
         });
     };
 
+    // Mappbevakningen. Medan den är på är valen låsta, och allt som läggs i kön konverteras direkt.
+    auto set_watching = [&](bool on) {
+        if (on) {
+            if (choices.watch.empty()) throw std::runtime_error("Choose a watch folder in WLC Batch Transcoder first");
+            watcher.start({choices.watch, choices.output, choices.codec});
+        } else {
+            watcher.stop();
+            // Det som väntar hittas igen nästa gång bevakningen slås på.
+            std::lock_guard<std::mutex> lock(jobs_mtx);
+            jobs.remove_if([](const TranscodeJob& j) { return j.watched && j.status == JobStatus::Pending; });
+        }
+        if (choices.watching != on) {
+            choices.watching = on;
+            save_choices(choices);
+        }
+    };
+    auto cancel_all = [&]() {
+        if (watcher.active()) set_watching(false); // annars skulle nästa fil börja direkt
+        if (is_running) cancel_requested = true;
+    };
+    auto run_watched = [&]() {
+        if (!watcher.active()) return;
+        bool pending = false;
+        {
+            const auto found = watcher.take();
+            std::lock_guard<std::mutex> lock(jobs_mtx);
+            for (const auto& f : found) {
+                // En fil som bytts ut eller misslyckats får inte en rad till, utan börjar om på sin gamla.
+                auto job = std::find_if(jobs.begin(), jobs.end(), [&](const TranscodeJob& j) { return j.input_path == f.input && j.status != JobStatus::Encoding; });
+                if (job == jobs.end()) job = jobs.emplace(jobs.end());
+                *job = TranscodeJob{};
+                job->input_path = f.input;
+                job->output_path = f.output;
+                job->filename = fs::path(f.input).filename().string();
+                job->watched = true;
+            }
+            for (const auto& j : jobs) pending = pending || j.status == JobStatus::Pending;
+        }
+        if (pending && !is_running) start_queue();
+    };
+    if (choices.watching) set_watching(true);
+
     // Fjärrstyrning från Bitfocus Companion. Port 4876-4879 används av WLC Player.
     control::Remote remote("WLC Batch Transcoder", 4886, 1);
-    auto run_command = [&](const std::string& cmd, const nlohmann::json&) {
+    auto run_command = [&](const std::string& cmd, const nlohmann::json& args) {
         if (cmd == "start") {
             if (is_running) throw std::runtime_error("The queue is already running");
             bool pending = false;
@@ -393,7 +467,9 @@ int main(int argc, char** argv) {
             start_queue();
         } else if (cmd == "cancel") {
             if (!is_running) throw std::runtime_error("Nothing is running");
-            cancel_requested = true;
+            cancel_all();
+        } else if (cmd == "watch") {
+            set_watching(control::on_off(args, watcher.active()));
         } else throw std::runtime_error("Unknown command: " + cmd);
     };
     auto remote_state = [&]() {
@@ -410,6 +486,7 @@ int main(int argc, char** argv) {
                 j["progress"] = int(job.progress * 100.0f);
             }
         }
+        j["watching"] = watcher.active();
         j["files"] = jobs.size();
         j["waiting"] = count[int(JobStatus::Pending)];
         j["done"] = count[int(JobStatus::Done)];
@@ -420,15 +497,20 @@ int main(int argc, char** argv) {
     remote.start();
 
     bool app_running = true;
+    auto last_event = std::chrono::steady_clock::now();
     while (app_running) {
+        // Rita bara så ofta som det behövs: programmet kan stå på hela dagen och bevaka en mapp.
+        const bool in_use = std::chrono::steady_clock::now() - last_event < std::chrono::seconds(1);
+        SDL_WaitEventTimeout(nullptr, in_use ? 15 : 50);
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL2_ProcessEvent(&event);
+            last_event = std::chrono::steady_clock::now();
             if (event.type == SDL_QUIT) {
                 app_running = false;
             }
             if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE && is_running.load()) {
-                cancel_requested.store(true);
+                cancel_all();
             }
             if (event.type == SDL_DROPFILE) {
                 char* dropped_path = event.drop.file;
@@ -440,6 +522,7 @@ int main(int argc, char** argv) {
         }
 
         remote.update(run_command, "cancel");
+        run_watched();
         if (remote.due(std::chrono::milliseconds(200))) remote.publish(remote_state());
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -472,9 +555,10 @@ int main(int argc, char** argv) {
         ImGui::Separator();
         ImGui::Spacing();
 
-        ImGui::BeginDisabled(is_running.load());
+        const bool locked = is_running.load() || watcher.active();
+        ImGui::BeginDisabled(locked);
 
-        ImGui::SetNextItemWidth(230.0f);
+        ImGui::SetNextItemWidth(345.0f);
         const char* codec_labels[] = {
             "WLC1 (.mov - GPU playback, 8-12 bit + Alpha)",
             "WLC2 (.wlc - Lossless)",
@@ -488,6 +572,7 @@ int main(int argc, char** argv) {
         if (ImGui::Combo("Output Format", &codec_idx, codec_labels, 7)) {
             selected_codec = static_cast<TargetCodec>(codec_idx);
             refresh_pending_paths();
+            save_choices(choices);
         }
 
         if (selected_codec == TargetCodec::WLC1) {
@@ -502,6 +587,7 @@ int main(int argc, char** argv) {
             int q_idx = wlc_quality - 1;
             if (ImGui::Combo("WLC1 Quality", &q_idx, quality_labels, 4)) {
                 wlc_quality = q_idx + 1;
+                save_choices(choices);
             }
         }
 
@@ -521,10 +607,11 @@ int main(int argc, char** argv) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.20f, 0.25f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.29f, 0.36f, 1.0f));
         if (ImGui::Button(folder_btn_label.c_str(), ImVec2(folder_btn_w, 0))) {
-            std::string chosen = open_native_folder_dialog();
+            std::string chosen = open_native_folder_dialog("Select Output Folder");
             if (!chosen.empty()) {
                 output_dir_str = chosen;
                 refresh_pending_paths();
+                save_choices(choices);
             }
         }
         ImGui::PopStyleColor(2);
@@ -534,9 +621,36 @@ int main(int argc, char** argv) {
             if (ImGui::Button("Reset", ImVec2(55.0f, 0))) {
                 output_dir_str.clear();
                 refresh_pending_paths();
+                save_choices(choices);
             }
         }
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Watch Folder: ");
+        ImGui::SameLine();
+        const std::string watch_btn_label = (choices.watch.empty() ? "Off (Click to choose a folder...)" : choices.watch) + "##watchfolder";
+        const float watch_btn_w = choices.watch.empty() ? 0.0f : 125.0f;
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.20f, 0.25f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.29f, 0.36f, 1.0f));
+        if (ImGui::Button(watch_btn_label.c_str(), ImVec2(std::max(200.0f, ImGui::GetContentRegionAvail().x - watch_btn_w), 0))) {
+            const std::string chosen = open_native_folder_dialog("Select Watch Folder");
+            if (!chosen.empty()) {
+                choices.watch = chosen;
+                save_choices(choices);
+            }
+        }
+        ImGui::PopStyleColor(2);
         ImGui::EndDisabled();
+
+        if (!choices.watch.empty()) {
+            const bool on = watcher.active();
+            ImGui::SameLine();
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.48f, 0.30f, 1.0f));
+            if (ImGui::Button(on ? "Stop Watching" : "Start Watching", ImVec2(115.0f, 0))) set_watching(!on);
+            if (on) ImGui::PopStyleColor();
+            if (watcher.active()) ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "%s", watcher.status().c_str());
+            else ImGui::TextDisabled("New files in the watch folder are converted with the choices above while watching is on.");
+        }
 
         ImGui::Spacing();
 
@@ -580,7 +694,7 @@ int main(int argc, char** argv) {
                 ImGui::Button("Cancelling...", ImVec2(180, 34));
                 ImGui::EndDisabled();
             } else if (ImGui::Button("Cancel Encoding (Esc)", ImVec2(180, 34))) {
-                cancel_requested.store(true);
+                cancel_all();
             }
             ImGui::PopStyleColor();
         }
@@ -601,9 +715,8 @@ int main(int argc, char** argv) {
         ImGui::BeginChild("JobList", ImVec2(-1, -1), false);
         {
             std::lock_guard<std::mutex> lock(jobs_mtx);
-            for (size_t i = 0; i < jobs.size(); ++i) {
-                auto& job = jobs[i];
-                ImGui::PushID(static_cast<int>(i));
+            for (auto& job : jobs) {
+                ImGui::PushID(&job);
 
                 ImVec4 status_col = ImVec4(0.8f, 0.8f, 0.8f, 1.0f);
                 if (job.status == JobStatus::Encoding) status_col = ImVec4(0.3f, 0.75f, 1.0f, 1.0f);
@@ -632,6 +745,7 @@ int main(int argc, char** argv) {
     }
 
     remote.stop();
+    watcher.stop();
     cancel_requested = true;
     if (worker_thread.joinable()) worker_thread.join();
 

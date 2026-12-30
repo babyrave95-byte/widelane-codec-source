@@ -4,7 +4,7 @@
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
-inline bool load_gl() { return true; }
+static inline bool load_gl() { return true; }
 #else
 #include <SDL_opengl.h>
 #include <SDL_opengl_glext.h>
@@ -13,7 +13,7 @@ inline bool load_gl() { return true; }
     X(PFNGLACTIVETEXTUREPROC, glActiveTexture) X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDBUFFERPROC, glBindBuffer) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) X(PFNGLBUFFERDATAPROC, glBufferData) \
-    X(PFNGLCOMPILESHADERPROC, glCompileShader) X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus) X(PFNGLCOMPILESHADERPROC, glCompileShader) X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
     X(PFNGLCREATESHADERPROC, glCreateShader) X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) \
     X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers) X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) \
     X(PFNGLDELETESHADERPROC, glDeleteShader) X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays) \
@@ -30,7 +30,7 @@ inline bool load_gl() { return true; }
 WLC_GL_FUNCTIONS(X)
 #undef X
 // Anropas när OpenGL-kontexten är aktiv. false = drivrutinen saknar OpenGL 3.2.
-inline bool load_gl() {
+static inline bool load_gl() { // static: annars delar källfilerna på en kopia, som bara fyller i den enas pekare
     bool ok = true;
 #define X(type, name) ok = (name = reinterpret_cast<type>(SDL_GL_GetProcAddress(#name))) != nullptr && ok;
     WLC_GL_FUNCTIONS(X)

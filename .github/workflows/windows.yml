@@ -6,7 +6,7 @@ on:
   push:
     branches: [windows]
 permissions:
-  contents: read
+  contents: write
 jobs:
   companion:
     # Companion-modulen: testas och packas. Byggs här och inte på en egen dator, så att inget användarnamn följer med i filen.
@@ -25,6 +25,7 @@ jobs:
       - run: npm run package
       - run: tar tzvf widelane-wlc-*.tgz
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: companion-module
           path: companion-module/widelane-wlc-*.tgz
@@ -55,6 +56,7 @@ jobs:
         run: |
           ctest --test-dir build-win/wlc2_core_work --output-on-failure
           build-win/wlc1-test
+          build-win/watch-folder-test
           python tests/test_matrix.py build-win/wlc-transcode.exe
           python tests/test_loop_audio.py build-win
           python tests/test_full_range.py build-win/wlc-transcode.exe
@@ -114,6 +116,7 @@ jobs:
           if (-not $p.HasExited) { $p.Kill() }
           if ($bad) { exit 1 }
       - name: Styr de paketerade programmen med Companion-modulens egen kod
+        if: ${{ !cancelled() }} # säger något om Batch Transcoder även när spelaren har ett fel
         shell: pwsh
         run: |
           New-Item -ItemType Directory prov\appar | Out-Null
@@ -124,6 +127,7 @@ jobs:
           node --test companion-module/test/app.test.js
           if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         if: always()
         with:
           name: prov
@@ -133,7 +137,17 @@ jobs:
             prov/*.ppm
             prov/*.png
           retention-days: 3
+      # Privat förhandsrelease med de testade filerna. Artifacts tar slut på lagringsutrymme.
+      - name: Spara paketen
+        shell: bash
+        run: |
+          tag=bygge-$(sed -n 's/^project(WidelaneCodec VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --prerelease --target "$GITHUB_SHA" --title "Testbygge $tag" --notes "Testade paket från GitHub Actions. Inte publicerade." || true
+          gh release upload "$tag" build-win/paket/*.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: paket
           path: build-win/paket/*.zip

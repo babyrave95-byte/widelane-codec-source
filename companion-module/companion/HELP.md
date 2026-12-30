@@ -20,10 +20,11 @@ Each window has its own port: the first one that opens gets 4876, the next one 4
 Open **Buttons, Presets, WLC** and drag what you need to the grid.
 
 - **WLC Player:** play and pause, start over, jump back and forward, loop, time left, sound on and off, and one button for each audio track.
-- **WLC Batch Transcoder:** start and cancel the queue, progress for the current file and for the whole queue, and a button that turns red when a file has failed.
+- **WLC Batch Transcoder:** start and cancel the queue, turn the watch folder on and off (needs version **0.8.0**), progress for the current file and for the whole queue, and a button that turns red when a file has failed.
 - Buttons marked _Dial_ also work on a Stream Deck +.
 
 ### Good to know
 
 - Clips are opened in WLC Player and files are added in WLC Batch Transcoder, not from Companion.
-- The queue uses the format and folder that are chosen in WLC Batch Transcoder.
+- The queue and the watch folder use the format and folders that are chosen in WLC Batch Transcoder.
+- Cancel also turns the watch folder off. Otherwise the next file would start at once.

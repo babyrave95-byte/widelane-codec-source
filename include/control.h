@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -16,6 +17,9 @@
 #include <nlohmann/json.hpp>
 
 namespace control {
+
+// En fil i programmens datamapp, där inställningarna sparas.
+std::filesystem::path data_path(const std::string& file);
 
 enum class Access { Off, ThisComputer, Network };
 

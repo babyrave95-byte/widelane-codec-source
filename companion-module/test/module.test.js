@@ -15,7 +15,7 @@ const clip = (extra = {}) => ({
   file: 'Clip.mov', playing: true, loop: false, muted: false, tracks: [{ name: 'Track 1', on: true }, { name: 'Track 2', on: false }],
   time: 65, left: 9, length: 74, progress: 87, codec: 'WLC1', width: 3840, height: 2160, fps: 50, dropped: 0, ...extra,
 })
-const queue = (extra = {}) => ({ running: true, cancelling: false, file: 'a.mov', info: '', progress: 50, files: 4, waiting: 2, done: 1, failed: 0, total: 37, ...extra })
+const queue = (extra = {}) => ({ running: true, cancelling: false, file: 'a.mov', info: '', progress: 50, files: 4, waiting: 2, done: 1, failed: 0, total: 37, watching: false, ...extra })
 
 test('WLC Player: actions, variables, feedbacks and buttons fit together', () => checkProgram(player, clip(), commands('src/player.cpp')))
 test('WLC Batch Transcoder: the same', async () => {
@@ -50,4 +50,15 @@ test('the queue: waiting, finished and failed', async () => {
   assert.deepEqual(await lit(queue({ running: false, waiting: 0, done: 4 })), [false, false, true, false])
   assert.deepEqual(await lit(queue({ running: false, waiting: 0, done: 3, failed: 1 })), [false, false, false, true])
   assert.deepEqual(await lit(queue({ running: false, files: 0, waiting: 0, done: 0 })), [false, false, false, false])
+})
+
+test('the watch folder, also with an older program that has none', async () => {
+  const lit = (s) => lights(batch, { state: s })('watching')
+  const old = queue()
+  delete old.watching
+  assert.deepEqual([await lit(queue({ watching: true })), await lit(queue()), await lit(old)], [true, false, false])
+  assert.equal(batch.values({ state: old, version: '0.6.0' }).watching, 'Off')
+  const { calls, press } = actionsFor(batch, { state: queue(), version: '' })
+  await press('watch', { on: 'off' })
+  assert.deepEqual(calls, [['watch', { on: false }]])
 })

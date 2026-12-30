@@ -19,6 +19,7 @@
 #include <SDL.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -130,13 +131,16 @@ static std::vector<std::string> local_addresses() {
 static std::string text(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n"; }
 
 // ---------- inställningen, som hör till datorn ----------
-static std::filesystem::path config_path() {
+std::filesystem::path data_path(const std::string& file) {
+    if (const char* own = std::getenv("WLC_DATA")) return std::filesystem::u8path(own) / file; // egna inställningar för testerna
     char* dir = SDL_GetPrefPath("Widelane", "WLC");
     if (!dir) return {};
     const std::string s = dir;
     SDL_free(dir);
-    return std::filesystem::u8path(s) / "companion.txt";
+    return std::filesystem::u8path(s) / file;
 }
+
+static std::filesystem::path config_path() { return data_path("companion.txt"); }
 
 static const char* const KEYS[] = {"off", "computer", "network"};
 

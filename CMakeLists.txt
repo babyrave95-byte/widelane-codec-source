@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WidelaneCodec VERSION 0.6.0 LANGUAGES C CXX)
+project(WidelaneCodec VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -103,13 +103,20 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
 # Befintlig GPU-uppspelare
-add_executable(wlc-player src/player.cpp)
-target_link_libraries(wlc-player PRIVATE wlc PkgConfig::FFMPEG PkgConfig::SDL2)
+# Fönsterytan med 10 och 12 bitar per färg görs på olika sätt i varje system
 if(APPLE)
-    target_link_libraries(wlc-player PRIVATE "-framework OpenGL")
+    enable_language(OBJCXX)
+    set(WLC_SCREEN src/deep_screen_mac.mm)
+    set(WLC_SCREEN_LIBS "-framework OpenGL" "-framework Cocoa" "-framework IOSurface" "-framework QuartzCore")
 elseif(WIN32)
-    target_link_libraries(wlc-player PRIVATE opengl32)
+    set(WLC_SCREEN src/deep_screen_win.cpp)
+    set(WLC_SCREEN_LIBS opengl32 d3d11 dxgi)
+else()
+    set(WLC_SCREEN src/deep_screen_plain.cpp)
 endif()
+add_executable(wlc-player src/player.cpp ${WLC_SCREEN})
+target_link_libraries(wlc-player PRIVATE wlc PkgConfig::FFMPEG PkgConfig::SDL2 ${WLC_SCREEN_LIBS})
+set_target_properties(wlc-player PROPERTIES OBJCXX_STANDARD 17)
 
 # WLC Player som riktig app på macOS (.app) och Windows (.exe)
 set_target_properties(wlc-player PROPERTIES
@@ -117,8 +124,8 @@ set_target_properties(wlc-player PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_BUNDLE_NAME "WLC Player"
     MACOSX_BUNDLE_GUI_IDENTIFIER "se.widelane.wlcplayer"
-    MACOSX_BUNDLE_BUNDLE_VERSION "1.0"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     WIN32_EXECUTABLE TRUE
 )
 
@@ -127,35 +134,12 @@ if(WIN32 AND TARGET SDL2::SDL2main)
 endif()
 
 if(APPLE)
+    # Ikonerna ritas av tools/make-icons.js i widelane-utilities-web.
     set(WLC_PLAYER_LOGO "${CMAKE_SOURCE_DIR}/logo.png")
-    if(EXISTS "${WLC_PLAYER_LOGO}")
-        set(WLC_ICONSET_DIR "${CMAKE_BINARY_DIR}/AppIcon.iconset")
-        set(WLC_ICNS_FILE "${CMAKE_BINARY_DIR}/AppIcon.icns")
-
-        add_custom_command(
-            OUTPUT "${WLC_ICNS_FILE}"
-            COMMAND ${CMAKE_COMMAND} -E rm -rf "${WLC_ICONSET_DIR}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${WLC_ICONSET_DIR}"
-            COMMAND sips -z 16 16     "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_16x16.png" >/dev/null
-            COMMAND sips -z 32 32     "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
-            COMMAND sips -z 32 32     "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_32x32.png" >/dev/null
-            COMMAND sips -z 64 64     "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_32x32@2x.png" >/dev/null
-            COMMAND sips -z 128 128   "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_128x128.png" >/dev/null
-            COMMAND sips -z 256 256   "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_128x128@2x.png" >/dev/null
-            COMMAND sips -z 256 256   "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_256x256.png" >/dev/null
-            COMMAND sips -z 512 512   "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_256x512@2x.png" >/dev/null
-            COMMAND sips -z 512 512   "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_512x512.png" >/dev/null
-            COMMAND sips -z 1024 1024 "${WLC_PLAYER_LOGO}" --out "${WLC_ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
-            COMMAND iconutil -c icns "${WLC_ICONSET_DIR}" -o "${WLC_ICNS_FILE}"
-            DEPENDS "${WLC_PLAYER_LOGO}"
-            COMMENT "Generating AppIcon.icns from logo.png"
-        )
-
-        set_source_files_properties("${WLC_ICNS_FILE}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-        set_source_files_properties("${WLC_PLAYER_LOGO}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-        target_sources(wlc-player PRIVATE "${WLC_ICNS_FILE}" "${WLC_PLAYER_LOGO}")
-        set_target_properties(wlc-player PROPERTIES MACOSX_BUNDLE_ICON_FILE "AppIcon.icns")
-    endif()
+    set(WLC_PLAYER_ICNS "${CMAKE_SOURCE_DIR}/resources/mac/player.icns")
+    set_source_files_properties("${WLC_PLAYER_ICNS}" "${WLC_PLAYER_LOGO}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(wlc-player PRIVATE "${WLC_PLAYER_ICNS}" "${WLC_PLAYER_LOGO}")
+    set_target_properties(wlc-player PROPERTIES MACOSX_BUNDLE_ICON_FILE "player.icns")
 elseif(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/logo.png")
     add_custom_command(TARGET wlc-player POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -167,6 +151,7 @@ endif()
 # WLC Batch Transcoder (byggmål: wlc-gui)
 add_executable(wlc-gui
     src/gui_transcoder.cpp
+    src/watch_folder.cpp
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp
@@ -191,8 +176,8 @@ set_target_properties(wlc-gui PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_BUNDLE_NAME "WLC Batch Transcoder"
     MACOSX_BUNDLE_GUI_IDENTIFIER "se.widelane.wlcbatchtranscoder"
-    MACOSX_BUNDLE_BUNDLE_VERSION "1.0"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     WIN32_EXECUTABLE TRUE
 )
 if(WIN32 AND TARGET SDL2::SDL2main)
@@ -201,30 +186,10 @@ endif()
 
 set(WLC_BATCH_LOGO "${CMAKE_SOURCE_DIR}/Batchlogo.png")
 if(APPLE)
-    # Loggan är 4:3. Den fylls ut till en kvadrat först, så att ikonen inte blir ihoptryckt.
-    set(BATCH_ICONSET "${CMAKE_BINARY_DIR}/BatchIcon.iconset")
-    set(BATCH_ICNS "${CMAKE_BINARY_DIR}/BatchIcon.icns")
-    set(BATCH_SQUARE "${CMAKE_BINARY_DIR}/BatchIcon_square.png")
-    set(BATCH_ICON_COMMANDS)
-    foreach(size 16 32 128 256 512)
-        math(EXPR double "${size} * 2")
-        list(APPEND BATCH_ICON_COMMANDS
-            COMMAND sips -z ${size} ${size} "${BATCH_SQUARE}" --out "${BATCH_ICONSET}/icon_${size}x${size}.png" >/dev/null
-            COMMAND sips -z ${double} ${double} "${BATCH_SQUARE}" --out "${BATCH_ICONSET}/icon_${size}x${size}@2x.png" >/dev/null)
-    endforeach()
-    add_custom_command(
-        OUTPUT "${BATCH_ICNS}"
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "${BATCH_ICONSET}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${BATCH_ICONSET}"
-        COMMAND sips --padToHeightWidth 1200 1200 "${WLC_BATCH_LOGO}" --out "${BATCH_SQUARE}" >/dev/null
-        ${BATCH_ICON_COMMANDS}
-        COMMAND iconutil -c icns "${BATCH_ICONSET}" -o "${BATCH_ICNS}"
-        DEPENDS "${WLC_BATCH_LOGO}"
-        COMMENT "Generating BatchIcon.icns from Batchlogo.png"
-    )
-    set_source_files_properties("${BATCH_ICNS}" "${WLC_BATCH_LOGO}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    target_sources(wlc-gui PRIVATE "${BATCH_ICNS}" "${WLC_BATCH_LOGO}")
-    set_target_properties(wlc-gui PROPERTIES MACOSX_BUNDLE_ICON_FILE "BatchIcon.icns")
+    set(WLC_BATCH_ICNS "${CMAKE_SOURCE_DIR}/resources/mac/transcoder.icns")
+    set_source_files_properties("${WLC_BATCH_ICNS}" "${WLC_BATCH_LOGO}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(wlc-gui PRIVATE "${WLC_BATCH_ICNS}" "${WLC_BATCH_LOGO}")
+    set_target_properties(wlc-gui PROPERTIES MACOSX_BUNDLE_ICON_FILE "transcoder.icns")
 elseif(WIN32)
     add_custom_command(TARGET wlc-gui POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WLC_BATCH_LOGO}" "$<TARGET_FILE_DIR:wlc-gui>/Batchlogo.png")
@@ -264,20 +229,20 @@ target_link_libraries(wlc-gui PRIVATE wlc-transcode-core)
 add_executable(wlc-transcode src/transcode_cli.cpp)
 target_link_libraries(wlc-transcode PRIVATE wlc-transcode-core)
 
+# Test av mappbevakningen: vilka filer som konverteras och vilka som lämnas ifred.
+add_executable(watch-folder-test tests/watch_folder_test.cpp src/watch_folder.cpp)
+target_link_libraries(watch-folder-test PRIVATE wlc-transcode-core)
+
 # Test av spelarens ljudmotor: jämför mixen mot FFmpeg, utan ljudkort.
 add_executable(player-audio-test tests/player_audio_test.cpp src/player_audio.cpp)
 target_include_directories(player-audio-test PRIVATE include)
 target_link_libraries(player-audio-test PRIVATE wlc2-format PkgConfig::FFMPEG PkgConfig::SDL2)
 
 # Test: grafikkortet ska avkoda WLC1 till exakt samma pixlar som processorn.
-add_executable(wlc1-gpu-test tests/wlc1_gpu_test.cpp src/player_audio.cpp)
+add_executable(wlc1-gpu-test tests/wlc1_gpu_test.cpp src/player_audio.cpp ${WLC_SCREEN})
 target_include_directories(wlc1-gpu-test PRIVATE include)
-target_link_libraries(wlc1-gpu-test PRIVATE wlc wlc2-format PkgConfig::FFMPEG PkgConfig::SDL2)
-if(APPLE)
-    target_link_libraries(wlc1-gpu-test PRIVATE "-framework OpenGL")
-elseif(WIN32)
-    target_link_libraries(wlc1-gpu-test PRIVATE opengl32)
-endif()
+target_link_libraries(wlc1-gpu-test PRIVATE wlc wlc2-format PkgConfig::FFMPEG PkgConfig::SDL2 ${WLC_SCREEN_LIBS})
+set_target_properties(wlc1-gpu-test PROPERTIES OBJCXX_STANDARD 17)
 
 # Fjärrstyrning från Bitfocus Companion
 foreach(app wlc-player wlc-gui wlc1-gpu-test) # testet bygger in player.cpp
@@ -299,7 +264,7 @@ if(WIN32)
     target_sources(wlc-player PRIVATE resources/windows/player.rc)
     target_sources(wlc-gui PRIVATE resources/windows/transcoder.rc)
     target_link_libraries(wlc-gui PRIVATE ole32 uuid shell32)
-    foreach(tool wlc-transcode player-audio-test notchlc-test)
+    foreach(tool wlc-transcode watch-folder-test player-audio-test notchlc-test)
         target_sources(${tool} PRIVATE resources/windows/console.rc)
     endforeach()
 endif()
