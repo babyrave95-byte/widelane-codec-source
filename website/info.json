@@ -4,6 +4,11 @@
   "description": "Free video player and batch converter for the WLC1 codec, made for light 4K playback. Mac and Windows.",
   "intro": "A video codec for live shows, with a player and a converter. WLC1 lets the graphics card do the work, so 4K plays with little load on the processor.",
   "versions": [
+    { "version": "0.10.0", "date": "2026-12-31", "news": [
+      "Batch Transcoder can create DXV3 files for Resolume, in normal and high quality, with or without transparency",
+      "NotchLC files get 16-bit stereo sound, which disguise needs to play it",
+      "WLC Player can play DXV3 files in high quality"
+    ] },
     { "version": "0.9.0", "date": "2026-12-31", "news": [
       "Batch Transcoder can create NotchLC files, with 12 bits per colour and transparency"
     ] },
@@ -24,7 +29,7 @@
   "products": [
     { "id": "player", "name": "WLC Player",
       "icon": { "file": "wlcplayer-icon.webp", "width": 400, "height": 400 },
-      "text": "Plays WLC1, WLC2, ProRes, HAP, H.264 and NotchLC with sound, transparency and seamless loops.",
+      "text": "Plays WLC1, WLC2, ProRes, HAP, H.264, NotchLC and DXV3 with sound, transparency and seamless loops.",
       "downloads": [
         { "label": "Download for Mac", "detail": "M1 or later", "size": "20 MB", "file": "WLC-Player-{version}-mac-arm64.dmg" },
         { "label": "Download for Windows", "detail": "64-bit", "size": "55 MB", "file": "WLC-Player-{version}-win-x64.zip" }
@@ -84,10 +89,12 @@
         ["ProRes 4444", "Editing with transparency", "10", "Yes"],
         ["HAP", "Media servers that need HAP", "8", "HAP Alpha only"],
         ["H.264", "Previews, web and email", "8", "No"],
-        ["NotchLC", "Media servers that play NotchLC", "12", "Yes"]
+        ["NotchLC", "Media servers that play NotchLC", "12", "Yes"],
+        ["DXV3", "Resolume Arena and Avenue", "8", "DXV3 Alpha only"]
       ] },
       { "note": "Only WLC2 is lossless: every pixel is saved exactly. HAP has the lowest colour precision, so smooth gradients can show bands." },
-      { "note": "NotchLC is a format from Notch. The NotchLC encoder in WLC Batch Transcoder is our own. It is not made, tested or approved by Notch, so try your files in your media server before a show." },
+      { "note": "NotchLC is a format from Notch. The NotchLC encoder in WLC Batch Transcoder is our own. It is not made, tested or approved by Notch, and we have not tried the files in disguise. Try them in your media server before a show." },
+      { "note": "DXV3 is Resolume's format. The encoder is our own. It is not made, tested or approved by Resolume, but we have played the files in Resolume Arena 7.21 on a Mac. Normal quality is enough for most films. High quality gives smoother gradients and bigger files." },
       { "heading": "The four WLC1 levels" },
       { "table": [
         ["Level", "Best for", "Data, same clip", "Largest error in test pictures"],

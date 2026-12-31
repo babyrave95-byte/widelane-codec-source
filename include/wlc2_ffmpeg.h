@@ -136,3 +136,50 @@ inline bool decode(const AVPacket& pkt, std::vector<uint8_t>& buffer, AVFrame& f
     return notchlc::decode(p, buffer, f.data, stride);
 }
 }
+
+// DXV i hög kvalitet avkodas av FFmpeg till YCoCg med halverad färg, som swscale inte har någon matris för.
+// Görs om till vanlig RGB med rak alfa, gemensamt för spelaren och transcodern.
+#include <algorithm>
+namespace dxvff {
+// Andra bilder lämnas orörda. false = slut på minne.
+inline bool to_rgb(AVFrame& f) {
+    const bool alpha = f.format == AV_PIX_FMT_YUVA420P;
+    if (f.colorspace != AVCOL_SPC_YCGCO || (!alpha && f.format != AV_PIX_FMT_YUV420P)) return true;
+    AVFrame* o = av_frame_alloc();
+    if (!o) return false;
+    o->format = alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24;
+    o->width = f.width;
+    o->height = f.height;
+    if (av_frame_get_buffer(o, 0) < 0 || av_frame_copy_props(o, &f) < 0) { av_frame_free(&o); return false; }
+    o->colorspace = AVCOL_SPC_RGB;
+    o->color_range = AVCOL_RANGE_UNSPECIFIED;
+    // FFmpeg fyller bara hela fyrarader av färgen, så vid till exempel höjden 540 saknas de två sista. Upprepa då den sista hela.
+    const int cw = (f.width + 1) / 2, ch = std::max(1, std::min((f.height + 1) / 2, (f.height + 3) / 4 * 4 / 8 * 4)), step = alpha ? 4 : 3;
+    for (int y = 0; y < f.height; ++y) {
+        const int y0 = std::min(y / 2, ch - 1), y1 = std::clamp(y / 2 + (y & 1 ? 1 : -1), 0, ch - 1);
+        const uint8_t* luma = f.data[0] + ptrdiff_t(y) * f.linesize[0];
+        const uint8_t* a = alpha ? f.data[3] + ptrdiff_t(y) * f.linesize[3] : nullptr;
+        uint8_t* out = o->data[0] + ptrdiff_t(y) * o->linesize[0];
+        for (int x = 0; x < f.width; ++x, out += step) {
+            const int x0 = x / 2, x1 = std::clamp(x0 + (x & 1 ? 1 : -1), 0, cw - 1);
+            int c[2]; // Cg och Co i sextondelar
+            for (int i = 0; i < 2; ++i) {
+                const uint8_t* p = f.data[1 + i] + ptrdiff_t(y0) * f.linesize[1 + i];
+                const uint8_t* q = f.data[1 + i] + ptrdiff_t(y1) * f.linesize[1 + i];
+                c[i] = 9 * p[x0] + 3 * p[x1] + 3 * q[x0] + q[x1] - 16 * 128;
+            }
+            int rgb[3] = {luma[x] * 16 - c[0] + c[1], luma[x] * 16 + c[0], luma[x] * 16 - c[0] - c[1]};
+            for (int i = 0; i < 3; ++i) {
+                int v = std::clamp((rgb[i] + 8) >> 4, 0, 255);
+                if (a) v = a[x] ? std::min(255, (v * 255 + a[x] / 2) / a[x]) : 0; // färgen är premultiplicerad
+                out[i] = uint8_t(v);
+            }
+            if (a) out[3] = a[x];
+        }
+    }
+    av_frame_unref(&f);
+    av_frame_move_ref(&f, o);
+    av_frame_free(&o);
+    return true;
+}
+}

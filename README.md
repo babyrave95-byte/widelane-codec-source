@@ -4,7 +4,7 @@ Videoformat och program för professionell uppspelning med låg belastning på d
 
 | Program | Vad det gör |
 |---|---|
-| **WLC Player** | Spelar upp WLC1, WLC2, ProRes, HAP, H.264 och NotchLC med ljud, alfa och skarvfri loop. |
+| **WLC Player** | Spelar upp WLC1, WLC2, ProRes, HAP, H.264, NotchLC och DXV3 med ljud, alfa och skarvfri loop. |
 | **WLC Batch Transcoder** | Konverterar många filer på en gång mellan formaten. |
 
 Ladda ner de färdiga programmen på [utilities.widelane.se/wlc](https://utilities.widelane.se/wlc).
@@ -51,8 +51,13 @@ Nivåerna gäller bara WLC1. De styr hur exakt varje pixel sparas. Uppspelningen
 | HAP, HAP Alpha | `.mov` | 8 | HAP Alpha | ja | ja |
 | H.264 | `.mp4` | 8 | nej | ja | ja |
 | NotchLC | `.mov` | 12 | ja | ja | ja |
+| DXV3, DXV3 High Quality | `.mov` | 8 | varianterna med Alpha | ja | ja |
 
 NotchLC är ett format från Notch (10bit FX Limited). Kodaren här är vår egen. Den är inte gjord, kontrollerad eller godkänd av Notch, och innehåller ingen kod från dem. Prova filerna i din mediaserver innan de används på riktigt.
+
+Ljudet i NotchLC-filer sparas i 16 bitar och 44,1 eller 48 kHz, eftersom disguise inte spelar annat ljud från videofiler. Mono blir stereo. Fler än två kanaler behålls, men disguise spelar dem inte: använd en separat ljudfil.
+
+DXV3 är Resolumes format. Normal kvalitet räcker oftast. Hög kvalitet ger mjukare toningar men större filer. Kodaren är vår egen, skriven efter FFmpegs öppna kod, och är inte kontrollerad eller godkänd av Resolume.
 
 ## Bitfocus Companion
 

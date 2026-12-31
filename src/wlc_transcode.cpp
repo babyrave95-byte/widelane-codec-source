@@ -1,6 +1,7 @@
 #include "wlc_transcode.h"
 #include "wlc.h"
 #include "wlc_hap.h"
+#include "wlc_dxv.h"
 #include "wlc2_ffmpeg.h"
 
 #include <algorithm>
@@ -35,12 +36,22 @@ const char* codec_suffix_and_ext(TargetCodec codec) {
         case TargetCodec::HAPAlpha:        return "_hap_alpha.mov";
         case TargetCodec::H264:            return "_h264.mp4";
         case TargetCodec::NotchLC:         return "_notchlc.mov";
+        case TargetCodec::DXV:             return "_dxv.mov";
+        case TargetCodec::DXVAlpha:        return "_dxv_alpha.mov";
+        case TargetCodec::DXVHQ:           return "_dxv_hq.mov";
+        case TargetCodec::DXVHQAlpha:      return "_dxv_hq_alpha.mov";
         case TargetCodec::Count:           break;
     }
     return ".mov";
 }
 
 namespace {
+
+bool is_dxv(TargetCodec c) {
+    return c == TargetCodec::DXV || c == TargetCodec::DXVAlpha || c == TargetCodec::DXVHQ || c == TargetCodec::DXVHQAlpha;
+}
+// Format som inte har plats för alfa trots att bilden lämnas som RGBA.
+bool drops_alpha(TargetCodec c) { return c == TargetCodec::HAP || c == TargetCodec::DXV || c == TargetCodec::DXVHQ; }
 
 struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
 
@@ -303,6 +314,7 @@ private:
             av_frame_move_ref(f.get(), tmp_.get());
             if (track < 0) {
                 const int64_t pts = f->best_effort_timestamp, dur = f->duration;
+                if (!dxvff::to_rgb(*f)) throw Error("Frame buffer failed");
                 push_video(std::move(f), pts, dur);
             } else {
                 push_audio(track, std::move(f));
@@ -541,7 +553,7 @@ public:
             encode(venc_.get(), f.get(), vstream_);
             return;
         }
-        // WLC1 och HAP kodas av våra egna kodare.
+        // WLC1, HAP, NotchLC och DXV kodas av våra egna kodare.
         std::vector<uint8_t> data;
         bool ok;
         if (target_ == TargetCodec::WLC1) {
@@ -557,6 +569,10 @@ public:
             const uint8_t* const planes[4] = {f->data[0], f->data[1], f->data[2], alpha_ ? f->data[3] : nullptr};
             const ptrdiff_t stride[4] = {f->linesize[0], f->linesize[1], f->linesize[2], f->linesize[3]};
             ok = notchlc::encode(uint32_t(f->width), uint32_t(f->height), planes, stride, data);
+        } else if (is_dxv(target_)) {
+            const auto texture = target_ == TargetCodec::DXV ? wlcdxv::Texture::DXT1 : target_ == TargetCodec::DXVAlpha ? wlcdxv::Texture::DXT5
+                               : target_ == TargetCodec::DXVHQ ? wlcdxv::Texture::YCG6 : wlcdxv::Texture::YG10;
+            ok = wlcdxv::encode_frame(f->data[0], size_t(f->linesize[0]), uint32_t(f->width), uint32_t(f->height), texture, data);
         } else {
             ok = wlchap::encode_frame(f->data[0], size_t(f->linesize[0]), f->width, f->height,
                                       target_ == TargetCodec::HAPAlpha, data);
@@ -646,7 +662,11 @@ private:
                 want_.pix = closest({std::begin(wlc1ff::PIXELS), std::end(wlc1ff::PIXELS)}, "WLC1");
                 break;
             case TargetCodec::HAP:
-            case TargetCodec::HAPAlpha:    want_.pix = AV_PIX_FMT_RGBA; break;
+            case TargetCodec::HAPAlpha:
+            case TargetCodec::DXV:
+            case TargetCodec::DXVAlpha:
+            case TargetCodec::DXVHQ:
+            case TargetCodec::DXVHQAlpha:  want_.pix = AV_PIX_FMT_RGBA; break;
             case TargetCodec::ProRes4444:  want_.pix = src_alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV444P10LE; break;
             case TargetCodec::ProRes422HQ: want_.pix = AV_PIX_FMT_YUV422P10LE; break;
             case TargetCodec::H264:
@@ -670,15 +690,17 @@ private:
         // Taggen följer källan. Gick konverteringen via RGB anges matrisen som faktiskt användes.
         const bool crossed = src_rgb != pix_is_rgb(want_.pix);
         want_.matrix = crossed ? wlc2ff::effective_matrix(f.colorspace, f.height) : f.colorspace;
-        // NotchLC har BT.601-matris även i HD. ProRes, HAP och H.264 får BT.709 där, som andra program räknar med. (I HAP är det bara en märkning.)
+        // NotchLC har BT.601-matris även i HD. ProRes, HAP, DXV och H.264 får BT.709 där, som andra program räknar med. (I HAP och DXV är det bara en märkning.)
         if ((target_ == TargetCodec::ProRes4444 || target_ == TargetCodec::ProRes422HQ || target_ == TargetCodec::HAP ||
-             target_ == TargetCodec::HAPAlpha || target_ == TargetCodec::H264) &&
+             target_ == TargetCodec::HAPAlpha || is_dxv(target_) || target_ == TargetCodec::H264) &&
             !src_rgb && f.colorspace == AVCOL_SPC_SMPTE170M && f.color_range == AVCOL_RANGE_JPEG && f.height > 576)
             want_.matrix = AVCOL_SPC_BT709;
+        // RGB-källor märks på samma sätt, inte med matrisen "RGB", som mediaprogram inte väntar sig i de här filerna.
+        if (is_dxv(target_) || target_ == TargetCodec::HAP || target_ == TargetCodec::HAPAlpha) want_.matrix = wlc2ff::effective_matrix(want_.matrix, f.height);
         if (target_ == TargetCodec::NotchLC) want_.matrix = AVCOL_SPC_SMPTE170M;
         if (pix_is_rgb(want_.pix) && !is_wlc2_ && target_ != TargetCodec::WLC1) want_.range = AVCOL_RANGE_UNSPECIFIED;
         alpha_ = src_alpha && pix_has_alpha(want_.pix);
-        if (src_alpha && (target_ == TargetCodec::HAP || !pix_has_alpha(want_.pix)))
+        if (src_alpha && (drops_alpha(target_) || !pix_has_alpha(want_.pix)))
             notes.push_back("alpha not stored in this format");
     }
 
@@ -748,6 +770,19 @@ private:
             par->color_trc = trc_;
             par->color_space = want_.matrix;
             par->sample_aspect_ratio = first.sample_aspect_ratio;
+        } else if (is_dxv(target_)) { // samma uppgifter i filhuvudet som i Resolumes egna filer
+            par->codec_type = AVMEDIA_TYPE_VIDEO;
+            par->codec_id = AV_CODEC_ID_DXV;
+            par->codec_tag = wlcdxv::TAG;
+            par->width = want_.width;
+            par->height = want_.height;
+            par->format = AV_PIX_FMT_RGBA;
+            par->bits_per_coded_sample = 32;
+            par->color_primaries = primaries_;
+            par->color_trc = trc_;
+            par->color_space = want_.matrix;
+            par->sample_aspect_ratio = first.sample_aspect_ratio;
+            av_dict_set(&vstream_->metadata, "encoder", "DXV 3", 0);
         } else if (target_ == TargetCodec::NotchLC) { // samma uppgifter i filhuvudet som i Notchs egna filer
             par->codec_type = AVMEDIA_TYPE_VIDEO;
             par->codec_id = AV_CODEC_ID_NOTCHLC;
@@ -862,8 +897,11 @@ private:
         AudioOutput a;
         const AVCodecContext* d = in.dec.get();
         AVCodecID id = AV_CODEC_ID_PCM_S24LE; // komprimerat ljud packas upp till 24 bitar
+        const bool notch = target_ == TargetCodec::NotchLC; // disguise läser bara 16 bitar stereo i 44,1 eller 48 kHz, annars blir filmen tyst
         if (target_ == TargetCodec::H264) {
             id = AV_CODEC_ID_AAC;
+        } else if (notch) {
+            id = AV_CODEC_ID_PCM_S16LE;
         } else if (av_get_exact_bits_per_sample(in.codec) > 0) {
             // PCM behåller sitt bitdjup exakt.
             if (d->sample_fmt == AV_SAMPLE_FMT_FLT || d->sample_fmt == AV_SAMPLE_FMT_DBL) id = AV_CODEC_ID_PCM_F32LE;
@@ -875,6 +913,17 @@ private:
         AVCodecContext* e = a.enc.get();
         e->sample_rate = d->sample_rate;
         check(av_channel_layout_copy(&e->ch_layout, &d->ch_layout), "Audio layout");
+        const bool mono = notch && d->ch_layout.nb_channels == 1;
+        if (notch) {
+            if (e->sample_rate != 44100) e->sample_rate = 48000;
+            if (mono) {
+                av_channel_layout_uninit(&e->ch_layout);
+                av_channel_layout_default(&e->ch_layout, 2);
+            }
+            // Mixas inte ner: kanalerna kan vara tidkod eller klick, som aldrig får hamna i huvudljudet.
+            if (d->ch_layout.nb_channels > 2)
+                notes.push_back("audio has " + std::to_string(d->ch_layout.nb_channels) + " channels, but some media servers only play stereo from video files");
+        }
         e->sample_fmt = id == AV_CODEC_ID_AAC ? AV_SAMPLE_FMT_FLTP
                       : id == AV_CODEC_ID_PCM_F32LE ? AV_SAMPLE_FMT_FLT
                       : id == AV_CODEC_ID_PCM_S16LE ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
@@ -894,6 +943,10 @@ private:
         check(swr_alloc_set_opts2(&swr, &e->ch_layout, e->sample_fmt, e->sample_rate,
                                   &d->ch_layout, d->sample_fmt, d->sample_rate, 0, nullptr), "Audio converter");
         a.swr.reset(swr);
+        if (mono) { // samma nivå i båda kanalerna, i stället för 3 dB lägre
+            const double both[2] = {1.0, 1.0};
+            check(swr_set_matrix(swr, both, 1), "Audio converter");
+        }
         check(swr_init(swr), "Audio converter");
         a.fifo.reset(check_ptr(av_audio_fifo_alloc(e->sample_fmt, e->ch_layout.nb_channels, a.chunk * 2), "Audio buffer"));
         return a;

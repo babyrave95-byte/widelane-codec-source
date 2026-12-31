@@ -218,7 +218,7 @@ static LogoTexture load_logo_texture(const std::string& path) {
 }
 
 // ---------- valen, som sparas till nästa gång ----------
-static const char* const FORMAT_KEYS[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc"};
+static const char* const FORMAT_KEYS[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc", "dxv", "dxvalpha", "dxvhq", "dxvhqalpha"};
 
 struct Choices {
     TargetCodec codec = TargetCodec::WLC1;
@@ -544,11 +544,11 @@ int main(int argc, char** argv) {
             ImGui::BeginGroup();
             ImGui::Dummy(ImVec2(0, 12.0f));
             ImGui::TextColored(ImVec4(0.92f, 0.25f, 0.25f, 1.0f), "WLC BATCH TRANSCODER");
-            ImGui::TextDisabled("WLC1 | WLC2 | ProRes | HAP | H.264");
+            ImGui::TextDisabled("WLC1 | WLC2 | ProRes | HAP | H.264 | NotchLC | DXV3");
             ImGui::EndGroup();
         } else {
             ImGui::TextColored(ImVec4(0.92f, 0.25f, 0.25f, 1.0f), "WLC BATCH TRANSCODER");
-            ImGui::TextDisabled("WLC1 | WLC2 | ProRes | HAP | H.264");
+            ImGui::TextDisabled("WLC1 | WLC2 | ProRes | HAP | H.264 | NotchLC | DXV3");
         }
 
         ImGui::Spacing();
@@ -568,6 +568,10 @@ int main(int argc, char** argv) {
             "HAP Alpha (.mov - GPU DXT5)",
             "H.264 (.mp4 - Delivery, AAC audio)",
             "NotchLC (.mov - Media servers, 12 bit + Alpha)",
+            "DXV3 (.mov - Resolume)",
+            "DXV3 Alpha (.mov - Resolume)",
+            "DXV3 High Quality (.mov - Resolume)",
+            "DXV3 High Quality Alpha (.mov - Resolume)",
         };
         int codec_idx = static_cast<int>(selected_codec);
         if (ImGui::Combo("Output Format", &codec_idx, codec_labels, int(TargetCodec::Count))) {

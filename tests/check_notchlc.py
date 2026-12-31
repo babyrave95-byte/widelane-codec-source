@@ -3,7 +3,7 @@
 
   python3 tests/check_notchlc.py <byggmapp>
 """
-import json, os, subprocess, sys, tempfile
+import array, json, os, subprocess, sys, tempfile
 
 BUILD = os.path.abspath(sys.argv[1])
 COLORS = [(235, 20, 20), (20, 200, 40), (30, 40, 220), (128, 128, 128), (240, 240, 240), (200, 160, 30), (0, 0, 0), (255, 255, 255)]
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as d:
         v = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", out))["streams"][0]
         if (v["codec_name"], v["width"], v["height"], v["r_frame_rate"], v["nb_frames"]) != ("notchlc", w, h, rate if "/" in rate else rate + "/1", str(N)):
             bad.append(f"{w}: filhuvudet {v['codec_name']} {v['width']}x{v['height']} {v['r_frame_rate']} {v['nb_frames']}")
-        sound = [run("ffmpeg", "-v", "error", "-i", f, "-map", "0:a", "-f", "s24le", "-") for f in (src, out)]
+        sound = [run("ffmpeg", "-v", "error", "-i", f, "-map", "0:a", "-ac", "1", "-f", "s16le", "-") for f in (src, out)]
         if sound[0] != sound[1]:
             bad.append(f"{w}: ljudet är inte exakt")
         rgb = run("ffmpeg", "-v", "error", "-i", out, "-frames:v", "1", "-vf",
@@ -54,5 +54,19 @@ with tempfile.TemporaryDirectory() as d:
         print(f"{w}x{h} {rate} {matrix}: största färgfel {worst} av 255, alfafel {alpha_error:.1f}")
         if worst > 2 or alpha_error > 1.5:
             bad.append(f"{w}: färg eller alfa utanför gränsen")
+    # disguise spelar bara okomprimerat ljud i 16 bitar stereo, 44,1 eller 48 kHz. Fler kanaler behålls.
+    for name, codec, rate, channels, want in (("pcm24", "pcm_s24le", 48000, 2, (48000, 2)), ("cd", "pcm_s16le", 44100, 2, (44100, 2)), ("aac", "aac", 48000, 2, (48000, 2)),
+                                              ("hog", "pcm_s24le", 96000, 2, (48000, 2)), ("mono", "pcm_s24le", 48000, 1, (48000, 2)), ("atta", "pcm_s24le", 48000, 8, (48000, 8))):
+        src = os.path.join(d, name + ".mov")
+        run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=1", "-f", "lavfi", "-i", f"sine=440:r={rate}:d=1", "-c:v", "prores_ks",
+            "-ac", str(channels), "-c:a", codec, src)
+        said = run(os.path.join(BUILD, "wlc-transcode"), "notchlc", d, src).decode()
+        out = os.path.join(d, name + "_notchlc.mov")
+        a = json.loads(run("ffprobe", "-v", "error", "-select_streams", "a", "-show_streams", "-of", "json", out))["streams"][0]
+        got = (int(a["sample_rate"]), a["channels"])
+        level = [max(abs(x) for x in array.array("h", run("ffmpeg", "-v", "error", "-i", f, "-map", "0:a", "-f", "s16le", "-"))) for f in (src, out)]
+        print(f"ljud {name}: {a['codec_tag_string']} {got[0]} Hz {got[1]} kanaler, toppnivå {level[0]} blev {level[1]}")
+        if a["codec_tag_string"] != ("sowt" if channels == 2 or channels == 1 else "lpcm") or got != want or abs(level[0] - level[1]) > level[0] * 0.02 or abs(float(a["duration"]) - 1) > 0.05 or ("channels" in said) != (channels > 2):
+            bad.append(f"ljud {name}")
 print("FAIL: " + "; ".join(bad) if bad else "PASS")
 sys.exit(bool(bad))

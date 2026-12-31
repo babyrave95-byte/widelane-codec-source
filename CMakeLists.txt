@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WidelaneCodec VERSION 0.9.0 LANGUAGES C CXX)
+project(WidelaneCodec VERSION 0.10.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -222,6 +222,7 @@ target_sources(wlc-player PRIVATE src/player_audio.cpp)
 add_library(wlc-transcode-core STATIC
     src/wlc_transcode.cpp
     src/wlc_hap.cpp
+    src/wlc_dxv.cpp
     ${bc7enc_SOURCE_DIR}/rgbcx.cpp
 )
 target_link_libraries(wlc-transcode-core PUBLIC wlc2-format wlc PkgConfig::FFMPEG)

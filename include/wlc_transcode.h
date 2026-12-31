@@ -14,6 +14,10 @@ enum class TargetCodec {
     HAPAlpha,
     H264,
     NotchLC,
+    DXV,
+    DXVAlpha,
+    DXVHQ,
+    DXVHQAlpha,
     Count
 };
 

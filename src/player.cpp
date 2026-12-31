@@ -686,7 +686,7 @@ static DecodeResult decode_next_locked(PlayerState& s, DecodedVideoFrame& out) {
             const int r = avcodec_receive_frame(s.dec_ctx, f.get());
             if (r >= 0) {
                 const int64_t pts = f->best_effort_timestamp, dur = f->duration;
-                return picture_from_avframe(s, std::move(f), out) ? finish(pts, dur, tb) : DecodeResult::Failed;
+                return dxvff::to_rgb(*f) && picture_from_avframe(s, std::move(f), out) ? finish(pts, dur, tb) : DecodeResult::Failed;
             }
             if (r == AVERROR_EOF || s.draining) return DecodeResult::End;
         }

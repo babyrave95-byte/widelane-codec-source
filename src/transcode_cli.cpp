@@ -9,10 +9,10 @@ extern "C" {
 
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
-    static const char* names[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc"};
+    static const char* names[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc", "dxv", "dxvalpha", "dxvhq", "dxvhqalpha"};
     if (argc < 4) {
         std::puts("Usage: wlc-transcode <codec> <output folder> <file> [more files...]\n"
-                  "Codecs: wlc1 wlc2 prores4444 prores422 hap hapalpha h264 notchlc\n"
+                  "Codecs: wlc1 wlc2 prores4444 prores422 hap hapalpha h264 notchlc dxv dxvalpha dxvhq dxvhqalpha\n"
                   "wlc1:1 to wlc1:4 sets the WLC1 quality (1 compact, 2 standard, 3 high, 4 master)");
         return 2;
     }

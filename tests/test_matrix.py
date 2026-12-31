@@ -7,13 +7,15 @@ Kontrollerar per fil: antal bilder, bildfrekvens, färg (kända fält), alfa och
 Kräver ffmpeg/ffprobe i PATH. WLC1/WLC2 läses tillbaka via ProRes 4444.
 """
 import array, json, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 TOOL = os.path.abspath(sys.argv[1])
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="wlc_matrix_")
 CODECS = {"wlc1": "_wlc1.mov", "wlc2": "_wlc2.wlc",
           "prores4444": "_prores4444.mov", "prores422": "_prores422hq.mov",
-          "hap": "_hap.mov", "hapalpha": "_hap_alpha.mov", "h264": "_h264.mp4", "notchlc": "_notchlc.mov"}
-ALPHA = {"wlc1", "wlc2", "prores4444", "hapalpha", "notchlc"}
+          "hap": "_hap.mov", "hapalpha": "_hap_alpha.mov", "h264": "_h264.mp4", "notchlc": "_notchlc.mov",
+          "dxv": "_dxv.mov", "dxvalpha": "_dxv_alpha.mov", "dxvhq": "_dxv_hq.mov", "dxvhqalpha": "_dxv_hq_alpha.mov"}
+ALPHA = {"wlc1", "wlc2", "prores4444", "hapalpha", "notchlc", "dxvalpha", "dxvhqalpha"}
 W, H, N, RATE = 1280, 720, 30, 48000
 COLORS = [(235, 20, 20), (20, 200, 40), (30, 40, 220), (128, 128, 128), (240, 240, 240), (200, 160, 30), (16, 16, 16), (20, 180, 190)]
 SECONDS = N * 1001 / 30000
@@ -51,11 +53,12 @@ def audio(path, track):
     return array.array("h", d)
 
 
-def check(codec, path, ref_audio, alpha_in, aac_in, outdir):
+def check(codec, path, ref_audio, alpha_in, aac_in, outdir, was_notch):
+    doubled = was_notch or codec == "notchlc"  # NotchLC gör mono till stereo
     alpha_tol = 2
     bad = []
     probe = path
-    if codec.startswith("wlc") or codec == "notchlc":  # FFmpeg läser fel matris och alfa i NotchLC
+    if codec.startswith("wlc") or codec == "notchlc" or codec.startswith("dxv"):  # FFmpeg läser fel matris och alfa i NotchLC, och kan inte göra om YCoCg
         probe = convert("prores4444", path, outdir)
     info = json.loads(run("ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", probe))["streams"]
     v = [s for s in info if s["codec_type"] == "video"][0]
@@ -65,7 +68,7 @@ def check(codec, path, ref_audio, alpha_in, aac_in, outdir):
     if v.get("color_space") != "bt709" or v.get("color_primaries") != "bt709" or v.get("color_transfer") != "bt709":
         bad.append("color tags %s/%s/%s" % (v.get("color_space"), v.get("color_primaries"), v.get("color_transfer")))
     if len(a) != 2: bad.append(f"audio tracks {len(a)}")
-    elif [s["channels"] for s in a] != [2, 1]: bad.append("audio channels")
+    elif [s["channels"] for s in a] != ([2, 2] if doubled else [2, 1]): bad.append("audio channels")
     # Färg: mittpixeln i varje fält, sista bilden
     px = run("ffmpeg", "-v", "error", "-i", probe, "-vf", f"select=eq(n\\,{N-1}),scale=in_color_matrix=bt709:flags=accurate_rnd+full_chroma_int",
              "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-")
@@ -79,6 +82,9 @@ def check(codec, path, ref_audio, alpha_in, aac_in, outdir):
     for t in range(min(2, len(a))):
         got, ref = audio(probe, t), ref_audio[t]
         ch = 2 - t
+        if t == 1 and doubled:
+            if got[::2] != got[1::2]: bad.append("audio 1 differs between left and right")
+            got = got[::2]
         if abs(len(got) - len(ref)) > (3000 if aac_in or codec == "h264" else 0) * ch:
             bad.append(f"audio {t} length {len(got)//ch} vs {len(ref)//ch}")
         n = min(len(got), len(ref))
@@ -99,18 +105,25 @@ def main():
     sources = {c: convert(c, master, os.path.join(WORK, "src")) for c in CODECS}
     failed = 0
     print("%-11s" % "from \\ to" + "".join("%-11s" % c for c in CODECS) + "  (siffra = största färgfel av 255)")
-    for s, path in sources.items():
+
+    def row(item):
+        s, path = item
         line, notes = "%-11s" % s, []
         for c in CODECS:
             d = os.path.join(WORK, "from_" + s)
             try:
                 out = convert(c, path, d)
-                worst, bad = check(c, out, ref, s in ALPHA, s == "h264", os.path.join(d, "check"))
+                worst, bad = check(c, out, ref, s in ALPHA, s == "h264", os.path.join(d, "check"), s == "notchlc")
             except Exception as e:
                 worst, bad = -1, [str(e)]
             line += "%-11s" % (("FAIL" if bad else "ok") + f" {worst}")
-            if bad: failed += 1; notes.append(f"   {s} -> {c}: " + "; ".join(bad))
-        print(line); [print(x) for x in notes]
+            if bad: notes.append(f"   {s} -> {c}: " + "; ".join(bad))
+        return line, notes
+
+    with ThreadPoolExecutor(3) as pool:  # tre källor åt gången, konverteraren använder själv flera trådar
+        for line, notes in pool.map(row, sources.items()):
+            failed += len(notes)
+            print(line); [print(x) for x in notes]
     total = len(CODECS) ** 2
     print(f"{total-failed}/{total} OK")
     sys.exit(1 if failed else 0)
