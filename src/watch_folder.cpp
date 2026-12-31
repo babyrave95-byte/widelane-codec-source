@@ -25,7 +25,7 @@ bool is_supported_video_ext(const fs::path& p) {
 
 // Namnet utan ändelsen som transcodern sätter ("Clip_wlc1.mov" -> "Clip"), eller tomt om filen heter något annat.
 static std::string converted_from(const std::string& name) {
-    for (int i = 0; i <= int(TargetCodec::H264); ++i) {
+    for (int i = 0; i < int(TargetCodec::Count); ++i) {
         const std::string end = codec_suffix_and_ext(TargetCodec(i));
         if (name.size() > end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0)
             return name.substr(0, name.size() - end.size());

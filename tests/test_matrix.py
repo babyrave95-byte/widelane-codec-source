@@ -12,8 +12,8 @@ TOOL = os.path.abspath(sys.argv[1])
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="wlc_matrix_")
 CODECS = {"wlc1": "_wlc1.mov", "wlc2": "_wlc2.wlc",
           "prores4444": "_prores4444.mov", "prores422": "_prores422hq.mov",
-          "hap": "_hap.mov", "hapalpha": "_hap_alpha.mov", "h264": "_h264.mp4"}
-ALPHA = {"wlc1", "wlc2", "prores4444", "hapalpha"}
+          "hap": "_hap.mov", "hapalpha": "_hap_alpha.mov", "h264": "_h264.mp4", "notchlc": "_notchlc.mov"}
+ALPHA = {"wlc1", "wlc2", "prores4444", "hapalpha", "notchlc"}
 W, H, N, RATE = 1280, 720, 30, 48000
 COLORS = [(235, 20, 20), (20, 200, 40), (30, 40, 220), (128, 128, 128), (240, 240, 240), (200, 160, 30), (16, 16, 16), (20, 180, 190)]
 SECONDS = N * 1001 / 30000
@@ -55,7 +55,7 @@ def check(codec, path, ref_audio, alpha_in, aac_in, outdir):
     alpha_tol = 2
     bad = []
     probe = path
-    if codec.startswith("wlc"):
+    if codec.startswith("wlc") or codec == "notchlc":  # FFmpeg läser fel matris och alfa i NotchLC
         probe = convert("prores4444", path, outdir)
     info = json.loads(run("ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", probe))["streams"]
     v = [s for s in info if s["codec_type"] == "video"][0]

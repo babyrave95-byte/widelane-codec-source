@@ -9,10 +9,10 @@ extern "C" {
 
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
-    static const char* names[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264"};
+    static const char* names[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc"};
     if (argc < 4) {
         std::puts("Usage: wlc-transcode <codec> <output folder> <file> [more files...]\n"
-                  "Codecs: wlc1 wlc2 prores4444 prores422 hap hapalpha h264\n"
+                  "Codecs: wlc1 wlc2 prores4444 prores422 hap hapalpha h264 notchlc\n"
                   "wlc1:1 to wlc1:4 sets the WLC1 quality (1 compact, 2 standard, 3 high, 4 master)");
         return 2;
     }
@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
         quality = codec[5] - '0';
         codec.resize(4);
     }
-    for (int i = 0; i < 7; ++i) if (codec == names[i]) target = i;
+    for (int i = 0; i < int(TargetCodec::Count); ++i) if (codec == names[i]) target = i;
     if (target < 0) { std::fprintf(stderr, "Unknown codec: %s\n", argv[1]); return 2; }
     int failed = 0;
     for (int i = 3; i < argc; ++i) {

@@ -60,6 +60,7 @@ jobs:
           python tests/test_matrix.py build-win/wlc-transcode.exe
           python tests/test_loop_audio.py build-win
           python tests/test_full_range.py build-win/wlc-transcode.exe
+          python tests/check_notchlc.py build-win
       - name: Testa grafikavkodningen (Mesa, OpenGL i mjukvara)
         run: |
           mkdir gpu && cp build-win/wlc1-gpu-test.exe gpu/ && cp "$MINGW_PREFIX"/bin/{opengl32,libgallium_wgl}.dll gpu/
@@ -73,7 +74,7 @@ jobs:
         run: |
           mkdir -p prov/in prov/ut
           ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=50:d=2 -f lavfi -i sine=440:r=48000:d=2 -c:v prores_ks -profile:v 4444 -pix_fmt yuv444p10le -c:a pcm_s24le "prov/in/Åska på ön.mov"
-          for c in wlc1 wlc2 prores4444 prores422 hap hapalpha h264; do build-win/wlc-transcode.exe $c prov/ut "prov/in/Åska på ön.mov"; done
+          for c in wlc1 wlc2 prores4444 prores422 hap hapalpha h264 notchlc; do build-win/wlc-transcode.exe $c prov/ut "prov/in/Åska på ön.mov"; done
           ls -l prov/ut
           ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi -i sine=440:r=48000:d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac prov/companion.mp4
       - name: Testa de paketerade programmen utan byggverktyg

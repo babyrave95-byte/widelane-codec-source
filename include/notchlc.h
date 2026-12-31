@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-// Läsning av NotchLC (.mov med taggen "nclc"). Egen avkodare, eftersom FFmpeg till och med 9.1 ger fel alfa och små färgfel.
+// Läsning och skrivning av NotchLC (.mov med taggen "nclc"). Egen kodare och avkodare utan kod från Notch. Egen avkodare, eftersom FFmpeg till och med 9.1 ger fel alfa och små färgfel.
 //
 // Bilden är 12 bitar YCbCr 4:4:4, fullt omfång och alltid BT.601-matris (uppmätt mot ProRes-original i SD och HD), plus valfri alfa:
 //   Y:     block om 4x4 med 12-bitars ändvärden och 1-4 bitar per pixel, olika för varje rad
@@ -24,4 +24,7 @@ struct Picture {
 bool unpack(const uint8_t* packet, size_t size, Picture& picture, std::vector<uint8_t>& buffer);
 // Avkodar till planen Y, Cb, Cr och alfa (12 bitar i uint16). data[3] används bara om bilden har alfa.
 bool decode(const Picture& picture, const std::vector<uint8_t>& buffer, uint8_t* const data[4], const ptrdiff_t stride[4]);
+
+// Kodar en bild till ett paket. Samma plan som ovan. data[3] = nullptr ger täckande alfa. Ligger i notchlc_encode.cpp.
+bool encode(uint32_t width, uint32_t height, const uint8_t* const data[4], const ptrdiff_t stride[4], std::vector<uint8_t>& packet);
 }

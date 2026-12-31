@@ -4,6 +4,9 @@
   "description": "Free video player and batch converter for the WLC1 codec, made for light 4K playback. Mac and Windows.",
   "intro": "A video codec for live shows, with a player and a converter. WLC1 lets the graphics card do the work, so 4K plays with little load on the processor.",
   "versions": [
+    { "version": "0.9.0", "date": "2026-12-31", "news": [
+      "Batch Transcoder can create NotchLC files, with 12 bits per colour and transparency"
+    ] },
     { "version": "0.8.0", "date": "2026-12-30", "news": [
       "Batch Transcoder can watch a folder and convert new files by itself, with the format you have chosen",
       "WLC Player shows 10 and 12 bits per colour on the screen, on Mac",
@@ -23,14 +26,14 @@
       "icon": { "file": "wlcplayer-icon.webp", "width": 400, "height": 400 },
       "text": "Plays WLC1, WLC2, ProRes, HAP, H.264 and NotchLC with sound, transparency and seamless loops.",
       "downloads": [
-        { "label": "Download for Mac", "detail": "M1 or later", "size": "21 MB", "file": "WLC-Player-{version}-mac-arm64.dmg" },
+        { "label": "Download for Mac", "detail": "M1 or later", "size": "20 MB", "file": "WLC-Player-{version}-mac-arm64.dmg" },
         { "label": "Download for Windows", "detail": "64-bit", "size": "55 MB", "file": "WLC-Player-{version}-win-x64.zip" }
       ] },
     { "id": "transcoder", "name": "WLC Batch Transcoder",
       "icon": { "file": "wlctranscoder-icon.webp", "width": 400, "height": 400 },
       "text": "Converts many files at once between the formats. Drop the files in, choose a format and start, or let it watch a folder and convert every new file.",
       "downloads": [
-        { "label": "Download for Mac", "detail": "M1 or later", "size": "22 MB", "file": "WLC-Batch-Transcoder-{version}-mac-arm64.dmg" },
+        { "label": "Download for Mac", "detail": "M1 or later", "size": "21 MB", "file": "WLC-Batch-Transcoder-{version}-mac-arm64.dmg" },
         { "label": "Download for Windows", "detail": "64-bit", "size": "56 MB", "file": "WLC-Batch-Transcoder-{version}-win-x64.zip" }
       ] }
   ],
@@ -49,11 +52,11 @@
   "sections": [
     { "title": "What the programs look like", "content": [
       { "heading": "WLC Player" },
-      "Press I to see the format, the frame rate and how much is read from the disk.",
-      { "image": { "file": "wlcplayer-0.6.0.webp", "width": 1920, "height": 1200, "alt": "WLC Player plays a WLC1 film and shows information about it" } },
+      "Press I to see the format, the colour space, the bit depth, the frame rate and how much is read from the disk.",
+      { "image": { "file": "wlcplayer-0.8.0.webp", "width": 1920, "height": 1200, "alt": "WLC Player plays a WLC1 film and shows information about it" } },
       { "heading": "WLC Batch Transcoder" },
-      "The files are converted one after the other, and each one shows how far it has come.",
-      { "image": { "file": "wlctranscoder-0.6.0.webp", "width": 1840, "height": 960, "alt": "WLC Batch Transcoder with a queue of films" } }
+      "The files are converted one after the other, and each one shows how far it has come. Here it watches a folder and converts every new file.",
+      { "image": { "file": "wlctranscoder-0.8.0.webp", "width": 1840, "height": 1020, "alt": "WLC Batch Transcoder converts the new films in its watch folder" } }
     ] },
     { "title": "What is WLC1?", "content": [
       "Most codecs use the processor to unpack every picture. A WLC1 file is built so that the graphics card can work out each pixel by itself. The processor only has to read the file and pass it on.",
@@ -81,9 +84,10 @@
         ["ProRes 4444", "Editing with transparency", "10", "Yes"],
         ["HAP", "Media servers that need HAP", "8", "HAP Alpha only"],
         ["H.264", "Previews, web and email", "8", "No"],
-        ["NotchLC", "Can be played and converted, not created", "12", "Yes"]
+        ["NotchLC", "Media servers that play NotchLC", "12", "Yes"]
       ] },
       { "note": "Only WLC2 is lossless: every pixel is saved exactly. HAP has the lowest colour precision, so smooth gradients can show bands." },
+      { "note": "NotchLC is a format from Notch. The NotchLC encoder in WLC Batch Transcoder is our own. It is not made, tested or approved by Notch, so try your files in your media server before a show." },
       { "heading": "The four WLC1 levels" },
       { "table": [
         ["Level", "Best for", "Data, same clip", "Largest error in test pictures"],
@@ -109,7 +113,7 @@
       "Open the folder and start the .exe file. It needs the other files in the folder.",
       "If a blue warning appears, click More info and then Run anyway."
     ] },
-    "The Windows version is new and has not been tested with a real graphics card yet. Try it before you use it in a show."
+    "The Windows version is new, and has been tested on one computer with an Nvidia graphics card. Try it before you use it in a show."
   ],
   "footer": "Free software under the GNU GPL, version 3 or later. [Source code](https://github.com/babyrave95-byte/widelane-codec-source)"
 }

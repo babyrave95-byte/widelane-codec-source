@@ -34,6 +34,8 @@ const char* codec_suffix_and_ext(TargetCodec codec) {
         case TargetCodec::HAP:             return "_hap.mov";
         case TargetCodec::HAPAlpha:        return "_hap_alpha.mov";
         case TargetCodec::H264:            return "_h264.mp4";
+        case TargetCodec::NotchLC:         return "_notchlc.mov";
+        case TargetCodec::Count:           break;
     }
     return ".mov";
 }
@@ -462,6 +464,8 @@ public:
             const int* coef = sws_getCoefficients(matrix);
             // Mellan två YUV-format kan matrisen bytas. Till och från RGB finns bara en matris.
             const bool both_yuv = !pix_is_rgb(in->format) && !pix_is_rgb(want.pix);
+            // NotchLC har alltid BT.601-matris, även när källan är RGB i HD.
+            if (pix_is_rgb(in->format) && want.matrix == AVCOL_SPC_SMPTE170M) coef = sws_getCoefficients(want.matrix);
             const int* out_coef = both_yuv ? sws_getCoefficients(wlc2ff::effective_matrix(want.matrix, want.height)) : coef;
             sws_setColorspaceDetails(c, coef, in_full, out_coef, out_full, 0, 1 << 16, 1 << 16);
             key_ = {in->width, in->height, AVPixelFormat(in->format), in->color_range, matrix};
@@ -549,6 +553,10 @@ public:
             h.chroma_location = uint8_t(chroma_location_);
             const ptrdiff_t stride[4] = {f->linesize[0], f->linesize[1], f->linesize[2], f->linesize[3]};
             ok = wlc1::encode(h, f->data, stride, quality_, data);
+        } else if (target_ == TargetCodec::NotchLC) {
+            const uint8_t* const planes[4] = {f->data[0], f->data[1], f->data[2], alpha_ ? f->data[3] : nullptr};
+            const ptrdiff_t stride[4] = {f->linesize[0], f->linesize[1], f->linesize[2], f->linesize[3]};
+            ok = notchlc::encode(uint32_t(f->width), uint32_t(f->height), planes, stride, data);
         } else {
             ok = wlchap::encode_frame(f->data[0], size_t(f->linesize[0]), f->width, f->height,
                                       target_ == TargetCodec::HAPAlpha, data);
@@ -653,14 +661,21 @@ private:
                 want_.pix = closest(std::move(list), "WLC2");
                 break;
             }
+            case TargetCodec::NotchLC:
+                want_.pix = src_alpha ? AV_PIX_FMT_YUVA444P12LE : AV_PIX_FMT_YUV444P12LE;
+                want_.range = AVCOL_RANGE_JPEG;
+                break;
+            case TargetCodec::Count: throw Error("Unknown output format");
         }
         // Taggen följer källan. Gick konverteringen via RGB anges matrisen som faktiskt användes.
         const bool crossed = src_rgb != pix_is_rgb(want_.pix);
         want_.matrix = crossed ? wlc2ff::effective_matrix(f.colorspace, f.height) : f.colorspace;
-        // NotchLC har BT.601-matris även i HD. ProRes och H.264 får BT.709 där, som andra program räknar med.
-        if ((target_ == TargetCodec::ProRes4444 || target_ == TargetCodec::ProRes422HQ || target_ == TargetCodec::H264) &&
+        // NotchLC har BT.601-matris även i HD. ProRes, HAP och H.264 får BT.709 där, som andra program räknar med. (I HAP är det bara en märkning.)
+        if ((target_ == TargetCodec::ProRes4444 || target_ == TargetCodec::ProRes422HQ || target_ == TargetCodec::HAP ||
+             target_ == TargetCodec::HAPAlpha || target_ == TargetCodec::H264) &&
             !src_rgb && f.colorspace == AVCOL_SPC_SMPTE170M && f.color_range == AVCOL_RANGE_JPEG && f.height > 576)
             want_.matrix = AVCOL_SPC_BT709;
+        if (target_ == TargetCodec::NotchLC) want_.matrix = AVCOL_SPC_SMPTE170M;
         if (pix_is_rgb(want_.pix) && !is_wlc2_ && target_ != TargetCodec::WLC1) want_.range = AVCOL_RANGE_UNSPECIFIED;
         alpha_ = src_alpha && pix_has_alpha(want_.pix);
         if (src_alpha && (target_ == TargetCodec::HAP || !pix_has_alpha(want_.pix)))
@@ -733,6 +748,13 @@ private:
             par->color_trc = trc_;
             par->color_space = want_.matrix;
             par->sample_aspect_ratio = first.sample_aspect_ratio;
+        } else if (target_ == TargetCodec::NotchLC) { // samma uppgifter i filhuvudet som i Notchs egna filer
+            par->codec_type = AVMEDIA_TYPE_VIDEO;
+            par->codec_id = AV_CODEC_ID_NOTCHLC;
+            par->codec_tag = MKTAG('n', 'c', 'l', 'c');
+            par->width = want_.width;
+            par->height = want_.height;
+            av_dict_set(&vstream_->metadata, "encoder", "NotchLC", 0);
         } else {
             open_video_encoder(src, first);
         }
@@ -758,6 +780,7 @@ private:
         check(avio_open(&fmt_->pb, path.c_str(), AVIO_FLAG_WRITE), "Could not write output file");
         AVDictionary* opts = nullptr;
         if (mp4) av_dict_set(&opts, "movflags", "+faststart", 0);
+        if (target_ == TargetCodec::NotchLC) av_dict_set(&opts, "movflags", "+faststart", 0);
         const int r = avformat_write_header(fmt_, &opts);
         av_dict_free(&opts);
         check(r, "Could not write container header");

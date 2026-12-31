@@ -15,7 +15,7 @@ Ladda ner de färdiga programmen på [utilities.widelane.se/wlc](https://utiliti
 
 **Windows:** filerna som slutar på `win-x64.zip`. Kräver 64-bitars Windows 10 (1903) eller senare, en processor med AVX2 (de flesta sedan cirka 2015) och en grafikdrivrutin med OpenGL 3.2. Packa upp hela mappen och starta `.exe`-filen inuti, den behöver filerna bredvid sig. Programmen är inte signerade, så Windows kan visa en blå varningsruta första gången: välj **Mer information** och sedan **Kör ändå**.
 
-Windows-versionen är byggd och testad på GitHubs Windows-maskin, men ännu inte på en PC med riktigt grafikkort och ljudkort.
+Windows-versionen är ny och testad på en PC med Nvidia-grafikkort. Prova den innan den används på riktigt.
 
 Inget annat behöver installeras.
 
@@ -50,7 +50,9 @@ Nivåerna gäller bara WLC1. De styr hur exakt varje pixel sparas. Uppspelningen
 | ProRes 4444 | `.mov` | 10 | ja | ja | ja |
 | HAP, HAP Alpha | `.mov` | 8 | HAP Alpha | ja | ja |
 | H.264 | `.mp4` | 8 | nej | ja | ja |
-| NotchLC | `.mov` | 12 | ja | ja | nej |
+| NotchLC | `.mov` | 12 | ja | ja | ja |
+
+NotchLC är ett format från Notch (10bit FX Limited). Kodaren här är vår egen. Den är inte gjord, kontrollerad eller godkänd av Notch, och innehåller ingen kod från dem. Prova filerna i din mediaserver innan de används på riktigt.
 
 ## Bitfocus Companion
 

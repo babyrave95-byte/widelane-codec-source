@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WidelaneCodec VERSION 0.8.0 LANGUAGES C CXX)
+project(WidelaneCodec VERSION 0.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,6 +74,7 @@ endif()
 add_library(wlc STATIC
     src/wlc1.cpp
     src/notchlc.cpp
+    src/notchlc_encode.cpp
     src/wlc_color.cpp
     src/wlc_codec.cpp
     ${bc7enc_SOURCE_DIR}/bc7decomp.cpp

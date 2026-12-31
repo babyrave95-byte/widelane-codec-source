@@ -218,7 +218,7 @@ static LogoTexture load_logo_texture(const std::string& path) {
 }
 
 // ---------- valen, som sparas till nästa gång ----------
-static const char* const FORMAT_KEYS[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264"};
+static const char* const FORMAT_KEYS[] = {"wlc1", "wlc2", "prores4444", "prores422", "hap", "hapalpha", "h264", "notchlc"};
 
 struct Choices {
     TargetCodec codec = TargetCodec::WLC1;
@@ -233,7 +233,7 @@ static Choices load_choices() {
     const auto j = nlohmann::json::parse(in, nullptr, false);
     if (!j.is_object()) return c;
     auto text = [&](const char* key) { return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string(); };
-    for (int i = 0; i < 7; ++i) if (text("format") == FORMAT_KEYS[i]) c.codec = TargetCodec(i);
+    for (int i = 0; i < int(TargetCodec::Count); ++i) if (text("format") == FORMAT_KEYS[i]) c.codec = TargetCodec(i);
     if (j.contains("quality") && j["quality"].is_number_integer()) c.quality = std::clamp(j["quality"].get<int>(), 1, 4);
     c.output = text("output");
     c.watch = text("watch");
@@ -566,10 +566,11 @@ int main(int argc, char** argv) {
             "Apple ProRes 422 HQ (.mov)",
             "HAP (.mov - GPU DXT1)",
             "HAP Alpha (.mov - GPU DXT5)",
-            "H.264 (.mp4 - Delivery, AAC audio)"
+            "H.264 (.mp4 - Delivery, AAC audio)",
+            "NotchLC (.mov - Media servers, 12 bit + Alpha)",
         };
         int codec_idx = static_cast<int>(selected_codec);
-        if (ImGui::Combo("Output Format", &codec_idx, codec_labels, 7)) {
+        if (ImGui::Combo("Output Format", &codec_idx, codec_labels, int(TargetCodec::Count))) {
             selected_codec = static_cast<TargetCodec>(codec_idx);
             refresh_pending_paths();
             save_choices(choices);

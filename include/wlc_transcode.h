@@ -12,7 +12,9 @@ enum class TargetCodec {
     ProRes422HQ,
     HAP,
     HAPAlpha,
-    H264
+    H264,
+    NotchLC,
+    Count
 };
 
 struct TranscodeOptions {
