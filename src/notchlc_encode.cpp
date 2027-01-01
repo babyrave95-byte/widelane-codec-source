@@ -210,7 +210,9 @@ bool encode(uint32_t width, uint32_t height, const uint8_t* const data[4], const
     if (!width || !height || width > 16384 || height > 16384 || !data[0] || !data[1] || !data[2]) return false;
     const uint32_t bx = (width + 3) / 4, by = (height + 3) / 4, tx = (width + 15) / 16, ty = (height + 15) / 16;
     const uint32_t rows = 40, chroma_tiles = rows + by * 4, blocks = chroma_tiles + tx * ty * 4;
-    const uint32_t alpha_tiles = blocks + bx * by * 4, chroma_data = alpha_tiles + tx * ty * 8;
+    // Tabellen med ljusblock ska rymma hela 16x16-rutor, annars läser disguise färgerna från fel plats.
+    // Blocken ligger ändå med den verkliga bredden (bx), och resten av tabellen är nollor.
+    const uint32_t alpha_tiles = blocks + tx * ty * 16 * 4, chroma_data = alpha_tiles + tx * ty * 8;
     std::vector<uint8_t> head(chroma_data);
     std::vector<Strip> strips(ty);
 

@@ -25,6 +25,7 @@ jobs:
           ctest --test-dir build-release/wlc2_core_work --output-on-failure
           build-release/wlc1-test
           build-release/watch-folder-test
+          build-release/crash-log-test
           python3 tests/test_matrix.py build-release/wlc-transcode
           python3 tests/test_full_range.py build-release/wlc-transcode
       - name: Innehållet i paketen

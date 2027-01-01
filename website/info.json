@@ -4,6 +4,10 @@
   "description": "Free video player and batch converter for the WLC1 codec, made for light 4K playback. Mac and Windows.",
   "intro": "A video codec for live shows, with a player and a converter. WLC1 lets the graphics card do the work, so 4K plays with little load on the processor.",
   "versions": [
+    { "version": "0.10.1", "date": "2027-01-02", "news": [
+      "NotchLC files in 1920x1080 and some other sizes now show the right colours in disguise. Files made with 0.9.0 or 0.10.0 must be converted again if the width or height cannot be divided by 16",
+      "A log of what has happened, also after a crash. If the program closed unexpectedly, it tells you at the next start what went wrong"
+    ] },
     { "version": "0.10.0", "date": "2026-12-31", "news": [
       "Batch Transcoder can create DXV3 files for Resolume, in normal and high quality, with or without transparency",
       "NotchLC files get 16-bit stereo sound, which disguise needs to play it",
@@ -44,7 +48,7 @@
   ],
   "requirements": "Free and open source. Version {version}.\nMac needs macOS 15 or later. Windows needs version 10 or 11, AVX2 and OpenGL 3.2.",
   "companion": {
-    "version": "1.1.0", "size": "44 kB", "file": "widelane-wlc-1.1.0.tgz",
+    "version": "1.1.0", "size": "44 kB", "file": "widelane-wlc-1.1.0.tgz", "tag": "wlc-0.10.0",
     "text": "One module for both WLC Player and WLC Batch Transcoder. Play, pause, jump, loop and choose audio tracks, with time left on the button. Start the transcoding queue and see how far it has come.",
     "steps": [
       "Open Companion on the computer where it runs. Go to Modules › Import module package and choose the downloaded file. Do not unpack it.",
@@ -93,7 +97,7 @@
         ["DXV3", "Resolume Arena and Avenue", "8", "DXV3 Alpha only"]
       ] },
       { "note": "Only WLC2 is lossless: every pixel is saved exactly. HAP has the lowest colour precision, so smooth gradients can show bands." },
-      { "note": "NotchLC is a format from Notch. The NotchLC encoder in WLC Batch Transcoder is our own. It is not made, tested or approved by Notch, and we have not tried the files in disguise. Try them in your media server before a show." },
+      { "note": "NotchLC is a format from Notch. The NotchLC encoder in WLC Batch Transcoder is our own. It is not made, tested or approved by Notch, but we have played files made with version 0.10.1 on Windows in disguise Designer r34.4. Try your files in your media server before a show." },
       { "note": "DXV3 is Resolume's format. The encoder is our own. It is not made, tested or approved by Resolume, but we have played the files in Resolume Arena 7.21 on a Mac. Normal quality is enough for most films. High quality gives smoother gradients and bigger files." },
       { "heading": "The four WLC1 levels" },
       { "table": [

@@ -1,3 +1,4 @@
+#include "crash_log_ffmpeg.h"
 #include "wlc.h"
 #include "wlc2_ffmpeg.h"
 #include "player_audio.h"
@@ -1207,7 +1208,8 @@ static bool open_media(PlayerState& s, const std::string& path) {
     s.presented = s.dropped = 0;
     s.worst_sync = s.worst_gap = 0;
     sync_audio_selection(s);
-    present_frame(s, std::move(first));
+    present_frame(s, std::move(first));     // här blir storleken känd
+    crashlog::info("Opened " + path + " (" + s.info.codec_label + ", " + std::to_string(s.info.width) + "x" + std::to_string(s.info.height) + ", " + format_1_decimal(s.info.fps) + " fps, " + std::to_string(s.info.bit_depth) + " bit)");
     start_decoder_thread(s);
     return true;
 }
@@ -1288,6 +1290,9 @@ struct UILayout {
     RectF btn_loop;
     RectF btn_inspect;
     RectF btn_companion;
+    RectF btn_log;
+    RectF last_time;        // "stängdes oväntat förra gången", tom annars
+    RectF last_time_close;
     std::vector<RectF> audio_item_rects;
     RectF preset_12_rect;
     RectF preset_all_rect;
@@ -1313,6 +1318,11 @@ static UILayout compute_ui_layout(const PlayerState& s, int win_w, int win_h) {
     ui.btn_loop       = { 144.0f, btn_y, 100.0f, btn_h };
     ui.btn_inspect    = { 254.0f, btn_y, 115.0f, btn_h };
     ui.btn_companion  = { 379.0f, btn_y, 310.0f, btn_h };
+    ui.btn_log        = { 699.0f, btn_y, 60.0f, btn_h };
+    if (!crashlog::last_time().empty()) {
+        ui.last_time       = { 24.0f, panel_y - 38.0f, 58 * CHAR_W + 20.0f, 28.0f };
+        ui.last_time_close = { ui.last_time.x + ui.last_time.w + 4.0f, ui.last_time.y, 28.0f, 28.0f };
+    }
 
     if (s.audio_menu_open) {
         float item_h = 24.0f;
@@ -1779,6 +1789,15 @@ static void render_scene(SDL_Window* window, PlayerState& s, const DeepScreen& s
         append_text_px(batch, draw_w, draw_h, sx, sy,
                        !remote_on ? "COMPANION: OFF" : remote.access() == control::Access::Network ? "COMPANION: NETWORK" : "COMPANION: THIS COMPUTER",
                        ui.btn_companion.x + ui.btn_companion.w * 0.5f, ui.btn_companion.y + 10.0f, 2.0f, true, 0.96f, 0.97f, 0.99f, 1.0f);
+
+        append_quad_px(batch, draw_w, draw_h, ui.btn_log.x * sx, ui.btn_log.y * sy, ui.btn_log.w * sx, ui.btn_log.h * sy, 0, 0, 1, 1, 0.25f, 0.27f, 0.31f, 0.96f);
+        append_text_px(batch, draw_w, draw_h, sx, sy, "LOG", ui.btn_log.x + ui.btn_log.w * 0.5f, ui.btn_log.y + 10.0f, 2.0f, true, 0.96f, 0.97f, 0.99f, 1.0f);
+        if (ui.last_time.w > 0.0f) {
+            for (const RectF& r : {ui.last_time, ui.last_time_close})
+                append_quad_px(batch, draw_w, draw_h, r.x * sx, r.y * sy, r.w * sx, r.h * sy, 0, 0, 1, 1, 0.45f, 0.30f, 0.12f, 0.96f);
+            append_text_px(batch, draw_w, draw_h, sx, sy, "CLOSED UNEXPECTEDLY LAST TIME. CLICK HERE TO SEE THE LOG.", ui.last_time.x + 10.0f, ui.last_time.y + 7.0f, 2.0f, false, 0.96f, 0.97f, 0.99f, 1.0f);
+            append_text_px(batch, draw_w, draw_h, sx, sy, "X", ui.last_time_close.x + 14.0f, ui.last_time_close.y + 7.0f, 2.0f, true, 0.96f, 0.97f, 0.99f, 1.0f);
+        }
     }
 
     flush_batch(white_tex, batch);
@@ -1789,6 +1808,11 @@ static void render_scene(SDL_Window* window, PlayerState& s, const DeepScreen& s
 WLC_USE_FAST_GPU
 
 int main(int argc, char** argv) {
+    // Mätningar (--check) ska inte ha någon logg.
+    if (std::none_of(argv + 1, argv + argc, [](const char* a) { return !std::strcmp(a, "--check"); })) {
+        crashlog::start("WLC Player", WLC_VERSION);
+        crashlog::listen_to_ffmpeg();
+    }
 #if defined(_WIN32)
     SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1"); // skarp bild och läsbar text på skalade skärmar
 #endif
@@ -1817,6 +1841,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
+    crashlog::info("Graphics: " + std::string(reinterpret_cast<const char*>(glGetString(GL_RENDERER))) + ", OpenGL " + reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     auto screen_ptr = std::make_unique<DeepScreen>();
     DeepScreen& screen = *screen_ptr;
     screen.open(window);
@@ -1854,6 +1879,7 @@ int main(int argc, char** argv) {
     const auto check_start = std::chrono::steady_clock::now();
     const double check_cpu = cpu_seconds();
     while (running) {
+        crashlog::alive();
         int win_w = 0, win_h = 0;
         SDL_GetWindowSize(window, &win_w, &win_h);
         UILayout ui = compute_ui_layout(player, win_w, win_h);
@@ -1938,6 +1964,13 @@ int main(int argc, char** argv) {
                         remote.set_access(remote.access() == control::Access::ThisComputer ? control::Access::Network
                                         : remote.access() == control::Access::Network ? control::Access::Off : control::Access::ThisComputer);
                         handled = true;
+                    } else if (!handled && point_in_rect(mx, my, ui.btn_log)) {
+                        crashlog::show();
+                        handled = true;
+                    } else if (!handled && ui.last_time.w > 0.0f && (point_in_rect(mx, my, ui.last_time) || point_in_rect(mx, my, ui.last_time_close))) {
+                        if (point_in_rect(mx, my, ui.last_time)) crashlog::show();
+                        crashlog::dismiss();
+                        handled = true;
                     }
                 }
                 (void)handled;
@@ -1971,6 +2004,7 @@ int main(int argc, char** argv) {
         }
         sync_transport(player);
         if (update_playback(player)) dirty = true;
+        crashlog::state("Player", !player.media_open ? "no file" : player.is_playing ? "playing" : "paused");
         if (remote.due(std::chrono::milliseconds(100))) remote.publish(remote_state(player));
         if (controls_visible != controls_were_visible) { controls_were_visible = controls_visible; dirty = true; }
 
@@ -2028,5 +2062,6 @@ int main(int argc, char** argv) {
     SDL_GL_DeleteContext(gl_context);
     SDL_DestroyWindow(window);
     SDL_Quit();
+    crashlog::stop();
     return 0;
 }

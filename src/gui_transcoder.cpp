@@ -5,6 +5,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include "control.h"
+#include "crash_log_ffmpeg.h"
 #include "gl_api.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -268,7 +269,9 @@ static void run_transcode_job(TranscodeJob& job, std::mutex& mtx, TargetCodec ta
         job.progress = fraction;
         job.info_text = text;
     };
+    crashlog::info("Converts " + o.input + " to " + o.output);
     const TranscodeResult r = transcode_file(o);
+    if (r.ok) crashlog::info("Done: " + r.message); else crashlog::warn("Failed: " + r.message);
     std::lock_guard<std::mutex> lock(mtx);
     job.status = r.ok ? JobStatus::Done : JobStatus::Failed;
     job.progress = r.ok ? 1.0f : 0.0f;
@@ -278,6 +281,8 @@ static void run_transcode_job(TranscodeJob& job, std::mutex& mtx, TargetCodec ta
 }
 
 int main(int argc, char** argv) {
+    crashlog::start("WLC Batch Transcoder", WLC_VERSION);
+    crashlog::listen_to_ffmpeg();
 #if defined(_WIN32)
     SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1"); // skarp bild och läsbar text på skalade skärmar
 #endif
@@ -307,6 +312,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_SetSwapInterval(0);
+    crashlog::info("Graphics: " + std::string(reinterpret_cast<const char*>(glGetString(GL_RENDERER))) + ", OpenGL " + reinterpret_cast<const char*>(glGetString(GL_VERSION)));
 
     LogoTexture logo;
     // I appen ligger loggan i Resources (macOS) eller bredvid programmet (Windows).
@@ -499,6 +505,8 @@ int main(int argc, char** argv) {
     bool app_running = true;
     auto last_event = std::chrono::steady_clock::now();
     while (app_running) {
+        crashlog::alive();
+        crashlog::state("Watch folder", watcher.active() ? choices.watch : "off");
         // Rita bara så ofta som det behövs: programmet kan stå på hela dagen och bevaka en mapp.
         const bool in_use = std::chrono::steady_clock::now() - last_event < std::chrono::seconds(1);
         SDL_WaitEventTimeout(nullptr, in_use ? 15 : 50);
@@ -549,6 +557,18 @@ int main(int argc, char** argv) {
         } else {
             ImGui::TextColored(ImVec4(0.92f, 0.25f, 0.25f, 1.0f), "WLC BATCH TRANSCODER");
             ImGui::TextDisabled("WLC1 | WLC2 | ProRes | HAP | H.264 | NotchLC | DXV3");
+        }
+
+        ImGui::SameLine(ImGui::GetWindowWidth() - 90.0f);
+        if (ImGui::SmallButton("Show Log")) crashlog::show();
+        if (!crashlog::last_time().empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 150.0f);
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Closed unexpectedly last time, %s", crashlog::last_time().c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::SameLine(ImGui::GetWindowWidth() - 140.0f);
+            if (ImGui::SmallButton("See the log")) { crashlog::show(); crashlog::dismiss(); }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) crashlog::dismiss();
         }
 
         ImGui::Spacing();
@@ -763,5 +783,6 @@ int main(int argc, char** argv) {
     SDL_GL_DeleteContext(gl_context);
     SDL_DestroyWindow(window);
     SDL_Quit();
+    crashlog::stop();
     return 0;
 }

@@ -57,6 +57,7 @@ jobs:
           ctest --test-dir build-win/wlc2_core_work --output-on-failure
           build-win/wlc1-test
           build-win/watch-folder-test
+          build-win/crash-log-test
           python tests/test_matrix.py build-win/wlc-transcode.exe
           python tests/test_loop_audio.py build-win
           python tests/test_full_range.py build-win/wlc-transcode.exe

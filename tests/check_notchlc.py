@@ -22,6 +22,7 @@ def center(raw, w, h, size, i, row, unpack):
     return unpack(raw, (y * w + x) * size)
 
 
+print(run(os.path.join(BUILD, "notchlc-test"), "sizes").decode().strip())
 with tempfile.TemporaryDirectory() as d:
     for w, h, rate, matrix in ((1920, 1080, "25", "bt709"), (1918, 1078, "30000/1001", "rgb"), (720, 576, "50", "bt709")):
         line = lambda a: b"".join(bytes(COLORS[min(7, x // (w // 8))]) + bytes([a]) for x in range(w))

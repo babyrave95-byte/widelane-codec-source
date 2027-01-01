@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(WidelaneCodec VERSION 0.10.0 LANGUAGES C CXX)
+project(WidelaneCodec VERSION 0.10.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -248,13 +248,30 @@ set_target_properties(wlc1-gpu-test PROPERTIES OBJCXX_STANDARD 17)
 
 # Fjärrstyrning från Bitfocus Companion
 foreach(app wlc-player wlc-gui wlc1-gpu-test) # testet bygger in player.cpp
-    target_sources(${app} PRIVATE src/control.cpp)
+    target_sources(${app} PRIVATE src/control.cpp src/crash_log.cpp)
+    if(APPLE)
+        target_link_libraries(${app} PRIVATE "-framework CoreFoundation")
+    endif()
     target_include_directories(${app} SYSTEM PRIVATE ${json_SOURCE_DIR}/include)
     target_compile_definitions(${app} PRIVATE WLC_VERSION="${PROJECT_VERSION}")
     if(WIN32)
-        target_link_libraries(${app} PRIVATE ws2_32)
+        target_link_libraries(${app} PRIVATE ws2_32 shell32 psapi)
+    else()
+        target_link_libraries(${app} PRIVATE ${CMAKE_DL_LIBS})
+        set_target_properties(${app} PROPERTIES ENABLE_EXPORTS TRUE) # namn på funktionerna i loggen efter en krasch
     endif()
 endforeach()
+
+# Test av loggen: programmet kraschar på sex sätt och läser vad som står i loggen nästa gång.
+add_executable(crash-log-test tests/crash_log_test.cpp src/crash_log.cpp)
+target_include_directories(crash-log-test PRIVATE include)
+target_link_libraries(crash-log-test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(crash-log-test PRIVATE "-framework CoreFoundation")
+endif()
+if(WIN32)
+    target_link_libraries(crash-log-test PRIVATE shell32 psapi)
+endif()
 
 # Test av NotchLC-läsningen. Behöver en riktig NotchLC-fil.
 add_executable(notchlc-test tests/notchlc_test.cpp)
